@@ -11,4 +11,4 @@ Instalador de CachyOS en la terminal. Rust con `ratatui`. Se abre con `curl … 
 - Todo el código en inglés: identificadores, comentarios, mensajes internos y commits. Los textos de la pantalla y `docs/` van en español.
 - Nunca probar escrituras en discos reales. Las pruebas usan imágenes o la máquina virtual (`just vm`).
 - El repositorio es público: nada de contraseñas, números de serie, correos ni rutas personales. Los datos de prueba usan series inventadas.
-- No copiar código de CachyOS, Calamares ni archinstall.
+- Se escribe desde cero, por decisión del usuario (22/12/2026): no copiar código de `raokz/smoothie`, CachyOS, Calamares ni archinstall.
