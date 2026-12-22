@@ -522,14 +522,14 @@ fn verify(runner: &dyn CommandRunner, tables: &[TableWrite]) -> Result<(), Apply
     Ok(())
 }
 
-enum Mismatch {
+pub(crate) enum Mismatch {
     Kept(u32),
     New(u32),
     LeftOver,
 }
 
 /// The first difference between a disk and the partitions it should have.
-fn mismatch(disk: &Disk, wanted: &[Partition], new_table: bool) -> Option<Mismatch> {
+pub(crate) fn mismatch(disk: &Disk, wanted: &[Partition], new_table: bool) -> Option<Mismatch> {
     for part in wanted {
         let mut found = disk.table.partitions.iter();
         let found = found.find(|p| p.number == part.number);
@@ -603,7 +603,7 @@ fn mkfs(fs: &FsKind, label: Option<&str>, node: &str) -> Option<Cmd> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use octopus_core::disk::{DiskKind, FsKind, TableKind};
     use octopus_core::draft::{Action, Draft};
     use octopus_core::fixtures::{new_part, ready};
@@ -619,18 +619,18 @@ mod tests {
     const SETTLE: &str = "udevadm settle";
 
     /// `ready()` on virtual disks.
-    fn virtual_ready() -> Draft {
+    pub(crate) fn virtual_ready() -> Draft {
         let mut draft = ready();
         for (disk, path) in draft.disks.iter_mut().zip(["/dev/vda", "/dev/vdb"]) {
             disk.disk.path = path.into();
         }
         draft
     }
-    fn before(draft: &Draft) -> Vec<Disk> {
+    pub(crate) fn before(draft: &Draft) -> Vec<Disk> {
         draft.disks.iter().map(|d| d.disk.clone()).collect()
     }
     /// The disks once the draft is applied.
-    fn after(draft: &Draft) -> Vec<Disk> {
+    pub(crate) fn after(draft: &Draft) -> Vec<Disk> {
         let mut disks = before(draft);
         for (disk, d) in disks.iter_mut().zip(&draft.disks) {
             disk.table.partitions = d.parts.iter().map(|p| p.part.clone()).collect();
@@ -646,7 +646,7 @@ mod tests {
         disks
     }
     /// Answers `probe` as if these were the disks.
-    fn sees(mut runner: FakeRunner, disks: &[Disk]) -> FakeRunner {
+    pub(crate) fn sees(mut runner: FakeRunner, disks: &[Disk]) -> FakeRunner {
         let fs = |fs: &Option<FsKind>| match fs {
             Some(FsKind::Vfat) => json!("vfat"),
             Some(FsKind::Ntfs) => json!("ntfs"),
@@ -699,7 +699,7 @@ mod tests {
         }
         runner
     }
-    fn fixed(status_of_detect: i32) -> FakeRunner {
+    pub(crate) fn fixed(status_of_detect: i32) -> FakeRunner {
         let mut runner = FakeRunner::default()
             .on(DETECT, status_of_detect, "", "")
             .on(SETTLE, 0, "", "")
@@ -723,7 +723,12 @@ mod tests {
         }
         runner
     }
-    fn tables(mut runner: FakeRunner, path: &str, rehearsal: i32, write: i32) -> FakeRunner {
+    pub(crate) fn tables(
+        mut runner: FakeRunner,
+        path: &str,
+        rehearsal: i32,
+        write: i32,
+    ) -> FakeRunner {
         for wipe in ["never", "always"] {
             let options = format!("--wipe {wipe} --wipe-partitions never {path}");
             runner = runner
@@ -742,7 +747,7 @@ mod tests {
         }
         runner
     }
-    fn formats(runner: FakeRunner, status: i32) -> FakeRunner {
+    pub(crate) fn formats(runner: FakeRunner, status: i32) -> FakeRunner {
         runner
             .on("wipefs --all /dev/vda5", 0, "", "")
             .on("wipefs --all /dev/vda6", 0, "", "")
@@ -751,7 +756,7 @@ mod tests {
             .on("mkfs.btrfs -q -f /dev/vda6", 0, "", "")
             .on("mkfs.ext4 -q -F /dev/vdb1", 0, "", "")
     }
-    fn happy(draft: &Draft) -> FakeRunner {
+    pub(crate) fn happy(draft: &Draft) -> FakeRunner {
         let runner = sees(sees(fixed(0), &before(draft)), &after(draft));
         formats(
             tables(tables(runner, "/dev/vda", 0, 0), "/dev/vdb", 0, 0),

@@ -1,0 +1,234 @@
+//! The nine steps of an installation.
+
+use std::fs;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use octopus_core::component::Catalog;
+use octopus_core::ops::operations;
+use octopus_core::plan::InstallPlan;
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::apply::{ApplyError, Progress, guard};
+use crate::preflight::Sources;
+use crate::runner::{Cmd, CommandRunner, RunError};
+use crate::secret::Secret;
+
+mod base;
+mod boot;
+mod configure;
+mod desktop;
+mod disks;
+mod user;
+mod verify;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Step {
+    Partitions,
+    Mount,
+    Base,
+    Configure,
+    User,
+    Boot,
+    Compositor,
+    Shell,
+    Check,
+}
+
+pub const STEPS: [Step; 9] = [
+    Step::Partitions,
+    Step::Mount,
+    Step::Base,
+    Step::Configure,
+    Step::User,
+    Step::Boot,
+    Step::Compositor,
+    Step::Shell,
+    Step::Check,
+];
+
+#[derive(Clone, Copy)]
+pub struct Context<'a> {
+    pub runner: &'a dyn CommandRunner,
+    pub plan: &'a InstallPlan,
+    pub catalog: &'a Catalog,
+    pub password: &'a Secret,
+    pub sources: &'a Sources,
+    /// Where the new system gets mounted.
+    pub target: &'a Path,
+    /// What the installer remembers, outside of the new system.
+    pub state: &'a Path,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    Started(Step),
+    Line(String),
+    Disk(Progress),
+    Finished(Step),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+pub enum StepError {
+    #[error("only virtual disks inside a virtual machine are accepted")]
+    NotVirtual,
+    #[error("{0}")]
+    Disk(ApplyError),
+    #[error("{0}")]
+    Run(#[from] RunError),
+    #[error("{path}: {reason}")]
+    Io { path: String, reason: String },
+    #[error("{0}")]
+    Unexpected(String),
+}
+
+impl From<ApplyError> for StepError {
+    fn from(error: ApplyError) -> Self {
+        match error {
+            ApplyError::NotVirtual => Self::NotVirtual,
+            other => Self::Disk(other),
+        }
+    }
+}
+
+/// A final check that did not pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failed {
+    pub label: String,
+    pub detail: String,
+}
+
+type Tell<'a> = &'a mut dyn FnMut(Event);
+
+/// The list is always empty except for `Step::Check`.
+pub fn run_step(ctx: &Context, step: Step, tell: Tell) -> Result<Vec<Failed>, StepError> {
+    let ops = operations(&ctx.plan.draft);
+    guard(ctx.runner, &ops)?;
+    tell(Event::Started(step));
+    if step > Step::Mount && !is_mounted(ctx)? {
+        // everything would go to the memory of the live system
+        let target = ctx.target.display();
+        return Err(StepError::Unexpected(format!("{target} is not mounted")));
+    }
+    let mut failed = Vec::new();
+    match step {
+        Step::Partitions => disks::partitions(ctx, &ops, tell)?,
+        Step::Mount => disks::mount(ctx, &ops, tell)?,
+        Step::Base => base::base(ctx, tell)?,
+        Step::Configure => configure::configure(ctx, tell)?,
+        Step::User => user::user(ctx, tell)?,
+        Step::Boot => boot::boot(ctx, tell)?,
+        Step::Compositor => desktop::component(ctx, &ctx.plan.compositor)?,
+        Step::Shell => {
+            if let Some(shell) = &ctx.plan.shell {
+                desktop::component(ctx, shell)?;
+            }
+        }
+        Step::Check => failed = verify::verify(ctx),
+    }
+    tell(Event::Finished(step));
+    Ok(failed)
+}
+
+pub fn unmount(ctx: &Context) -> Result<(), RunError> {
+    if is_mounted(ctx)? {
+        let target = ctx.target.to_string_lossy();
+        let umount = Cmd::new("umount", &["--recursive", &target]);
+        ctx.runner.check(&umount)?;
+    }
+    Ok(())
+}
+
+fn is_mounted(ctx: &Context) -> Result<bool, RunError> {
+    let target = ctx.target.to_string_lossy();
+    let findmnt = Cmd::new("findmnt", &["--noheadings", "--mountpoint", &target]);
+    Ok(ctx.runner.run(&findmnt)?.status == 0)
+}
+
+impl Context<'_> {
+    /// Where something of the new system is now.
+    fn path(&self, inside: &str) -> PathBuf {
+        self.target.join(inside.trim_start_matches('/'))
+    }
+
+    fn chroot(&self, args: &[&str]) -> Cmd {
+        let cmd = Cmd::new("arch-chroot", &[&self.target.to_string_lossy()]);
+        args.iter().fold(cmd, |cmd, arg| cmd.arg(arg))
+    }
+
+    /// For anything inside the home folder: a link there must lead nowhere the
+    /// user could not go.
+    fn as_user(&self, args: &[&str]) -> Cmd {
+        let target = self.target.to_string_lossy();
+        let cmd = Cmd::new("arch-chroot", &["-u", &self.plan.user.name, &target]);
+        args.iter().fold(cmd, |cmd, arg| cmd.arg(arg))
+    }
+
+    fn home(&self) -> String {
+        format!("/home/{}", self.plan.user.name)
+    }
+
+    fn stream(&self, cmd: &Cmd, tell: Tell) -> Result<(), RunError> {
+        let mut line = |text: &str| tell(Event::Line(text.into()));
+        self.runner.stream(cmd, &mut line).map(drop)
+    }
+
+    /// The identifier `tag` of a partition, read from the disk and not from a
+    /// cache that could be of what was there before.
+    fn tag(&self, node: &str, tag: &str) -> Result<String, StepError> {
+        let options = ["--probe", "--match-tag", tag, "--output", "value", node];
+        let output = self.runner.check(&Cmd::new("blkid", &options))?;
+        let value = output.stdout.trim();
+        if value.is_empty() {
+            return Err(StepError::Unexpected(format!("{node} has no {tag}")));
+        }
+        Ok(value.into())
+    }
+
+    fn read(&self, inside: &str) -> Result<String, StepError> {
+        fs::read_to_string(self.path(inside)).map_err(io(inside))
+    }
+
+    /// Whole or not at all, and with these permissions from the start.
+    fn write(&self, inside: &str, text: &str, mode: u32) -> Result<(), StepError> {
+        let path = self.path(inside);
+        let new = PathBuf::from(format!("{}.octopus-new", path.display()));
+        let write = || {
+            fs::create_dir_all(path.parent().unwrap_or(self.target))?;
+            fs::write(&new, text)?;
+            fs::set_permissions(&new, fs::Permissions::from_mode(mode))?;
+            fs::rename(&new, &path)
+        };
+        write().map_err(io(inside))
+    }
+
+    /// User and group of an account of the new system.
+    fn account(&self, name: &str) -> Result<Option<(u32, u32)>, StepError> {
+        let text = self.read("etc/passwd")?;
+        let mut lines = text.lines().map(|line| line.split(':').collect::<Vec<_>>());
+        let line = lines.find(|fields| fields.len() > 3 && fields[0] == name);
+        Ok(line.and_then(|fields| Some((fields[2].parse().ok()?, fields[3].parse().ok()?))))
+    }
+}
+
+fn io(path: &str) -> impl Fn(std::io::Error) -> StepError {
+    move |error| StepError::Io {
+        path: path.into(),
+        reason: error.to_string(),
+    }
+}
+
+/// The owner of a folder that is really a folder, or None if there is nothing.
+fn folder_owner(path: &Path) -> Result<Option<u32>, StepError> {
+    let shown = path.display().to_string();
+    match fs::symlink_metadata(path) {
+        Ok(found) if found.is_dir() => Ok(Some(found.uid())),
+        Ok(_) => Err(StepError::Unexpected(format!("{shown} is not a folder"))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(io(&shown)(e)),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

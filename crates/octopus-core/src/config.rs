@@ -92,6 +92,20 @@ fn cachyos_repositories(cpu: CpuLevel) -> Vec<(String, &'static str)> {
     repositories
 }
 
+/// Every repository of the new system, in order.
+pub fn repositories(cpu: CpuLevel) -> Vec<String> {
+    let ours = cachyos_repositories(cpu).into_iter().map(|(name, _)| name);
+    ours.chain(["core".into(), "extra".into()]).collect()
+}
+
+/// For when the live system has none: the packaged one has every server
+/// commented out.
+pub fn arch_mirrorlist() -> String {
+    ARCH_SERVERS
+        .map(|server| format!("Server = {server}/$repo/os/$arch\n"))
+        .concat()
+}
+
 fn architecture(cpu: CpuLevel) -> &'static str {
     match cpu {
         CpuLevel::Base => "Architecture = x86_64",
