@@ -16,7 +16,7 @@ use crate::runner::{Cmd, CommandRunner, RunError};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Progress {
     Checking,
-    BackingUp { path: String },
+    BackedUp { path: String, file: PathBuf },
     WritingTable { path: String },
     Verifying,
     Formatting { node: String },
@@ -111,10 +111,11 @@ pub fn apply(
                 path: table.path.into(),
             })?;
         if disk.table.kind != TableKind::Missing {
-            progress(Progress::BackingUp {
-                path: table.path.into(),
-            });
             let file = back_up(runner, table.path, backup_dir)?;
+            progress(Progress::BackedUp {
+                path: table.path.into(),
+                file: file.clone(),
+            });
             backups.push((table.path.to_string(), file));
         }
     }

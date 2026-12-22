@@ -6,8 +6,14 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-octopus-core.workspace = true
+clap.workspace = true
+crossterm.workspace = true
+octopus-core = { workspace = true, features = ["fixtures"] }
 octopus-system.workspace = true
+ratatui.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
 
 [lints]
 workspace = true
