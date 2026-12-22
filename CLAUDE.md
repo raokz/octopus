@@ -4,6 +4,7 @@ Instalador de CachyOS en la terminal. Rust con `ratatui`. Se abre con `curl … 
 
 - Diseño: `docs/superpowers/specs/2026-12-22-octopus-design.md`
 - Plan de la etapa 1: `docs/superpowers/plans/2026-12-22-octopus-etapa-1-discos.md`
+- Plan de la etapa 2, sin aprobar todavía: `docs/superpowers/plans/2026-12-22-octopus-etapa-2-instalacion.md`
 - Resultados de la etapa 1 y lo que falta antes de escribir en discos reales: `docs/stage-1-results.md`
 
 ## Reglas
