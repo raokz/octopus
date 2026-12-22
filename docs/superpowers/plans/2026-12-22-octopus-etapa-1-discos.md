@@ -1,6 +1,6 @@
 # Octopus, etapa 1: discos. Plan de implementación
 
-> **Estado:** aprobado por el usuario el 22/12/2026, con ejecución directa. En curso, en Arch sobre WSL2.
+> **Estado:** aprobado por el usuario el 22/12/2026, con ejecución directa. Terminado el mismo día en la rama `stage-1-disks`, en Arch sobre WSL2. Falta el control en la PC con `--dry-run`, desde CachyOS. Resultados: `docs/stage-1-results.md`.
 >
 > **Para quien lo ejecute:** SUB-SKILL REQUERIDA: `superpowers:executing-plans`. Los pasos usan casillas (`- [ ]`).
 
