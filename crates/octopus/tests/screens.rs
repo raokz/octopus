@@ -1,25 +1,39 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use octopus::app::{App, Effect, Msg, Screen};
+use octopus::app::{App, Effect, Mode, Msg, Screen};
+use octopus::demo::packages;
 use octopus::screens::draw;
+use octopus::wizard::Setup;
 use octopus_core::disk::{Content, FsKind, Health, TableKind};
 use octopus_core::draft::{Action, Draft};
 use octopus_core::fixtures::{home_hdd, ready, windows_nvme};
-use octopus_system::apply::{Applied, ApplyError, Backup, Progress};
-use octopus_system::peek::{PeekError, PeekResult};
+use octopus_core::plan::Owner;
+use octopus_core::size::GIB;
+use octopus_system::apply::{ApplyError, Backup, Progress};
+use octopus_system::journal::{Outcome, Unfinished};
+use octopus_system::peek::{HomeFolder, PeekError, PeekResult};
+use octopus_system::preflight::PreflightError;
 use octopus_system::probe::{Probe, Unreadable};
 use octopus_system::runner::RunError;
+use octopus_system::steps::{Event, Failed, STEPS, Step, StepError};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::style::Color;
 
 fn app() -> App {
-    let disks = vec![windows_nvme(), home_hdd()];
-    App::new(Probe {
-        disks,
+    probed(Probe {
+        disks: vec![windows_nvme(), home_hdd()],
         hidden_boot_disk: None,
         unreadable: vec![],
     })
+}
+/// Past the first two screens.
+fn probed(probe: Probe) -> App {
+    let mut app = App::new(probe, Setup::example());
+    assert_eq!(keys(&mut app, "<Enter>"), Some(Effect::CheckNetwork));
+    app.update(Msg::Online(true));
+    keys(&mut app, "<Enter>");
+    app
 }
 fn buffer(app: &App, width: u16, height: u16) -> Buffer {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -61,6 +75,7 @@ fn keys(app: &mut App, text: &str) -> Option<Effect> {
                     "Esc" => KeyCode::Esc,
                     "Back" => KeyCode::Backspace,
                     "F1" => KeyCode::F(1),
+                    "F2" => KeyCode::F(2),
                     "F5" => KeyCode::F(5),
                     other => panic!("{other}"),
                 }
@@ -73,13 +88,63 @@ fn keys(app: &mut App, text: &str) -> Option<Effect> {
     effect
 }
 fn at_summary(draft: Draft) -> App {
+    let mut app = at_user(draft, &[]);
+    let effect = keys(&mut app, "ana<Tab>secreta<Tab>secreta<Enter>");
+    assert_eq!(
+        (app.screen(), effect),
+        (Screen::Summary, Some(Effect::Check))
+    );
+    app.update(Msg::Checked(Ok(packages())));
+    app
+}
+/// With these folders in /home: name and owner.
+fn at_user(draft: Draft, homes: &[(&str, u32)]) -> App {
     let mut app = App::for_draft(draft);
     keys(&mut app, "<Tab>l");
-    assert_eq!(app.screen(), Screen::Summary);
+    assert_eq!(app.screen(), Screen::Software);
+    if keys(&mut app, "<Enter>") == Some(Effect::ReadHomes) {
+        app.update(Msg::Homes(Ok(folders(homes))));
+    }
+    assert_eq!(app.screen(), Screen::User);
     app
+}
+fn folders(homes: &[(&str, u32)]) -> Vec<HomeFolder> {
+    let folder = |(name, id): &(&str, u32)| HomeFolder {
+        name: (*name).into(),
+        owner: Owner { uid: *id, gid: *id },
+    };
+    homes.iter().map(folder).collect()
 }
 fn type_phrase(draft: Draft, phrase: &str) -> Option<Effect> {
     keys(&mut at_summary(draft), &format!("{phrase}<Enter>"))
+}
+const START: Effect = Effect::Install {
+    from: Step::Partitions,
+};
+fn installing(draft: Draft) -> App {
+    let mut a = at_summary(draft);
+    let phrase = octopus_core::confirm::confirmation_phrase(a.draft());
+    assert_eq!(
+        keys(&mut a, &format!("{phrase}<Enter>")),
+        Some(Effect::Check)
+    );
+    assert_eq!(a.update(Msg::Checked(Ok(packages()))), Some(START));
+    a
+}
+fn stopped_at(step: Step, error: StepError) -> App {
+    let mut a = installing(ready());
+    if step > Step::Partitions {
+        let path = "/dev/nvme0n1".to_string();
+        a.update(Msg::Installing(Event::Disk(Progress::WritingTable {
+            path,
+        })));
+    }
+    if step > Step::Mount {
+        let node = "/dev/nvme0n1p5".to_string();
+        a.update(Msg::Installing(Event::Disk(Progress::Formatting { node })));
+    }
+    a.update(Msg::Ended(Outcome::Stopped { step, error }));
+    a
 }
 
 #[test]
@@ -210,12 +275,14 @@ fn a_long_summary_can_be_scrolled_to_its_end() {
     draft.disks[0] = ready().disks[0].clone();
     let mut a = at_summary(draft);
     assert!(!render(&a, 80, 24).contains("Disco 5"));
-    keys(&mut a, &"<Down>".repeat(60));
-    let text = render(&a, 80, 24);
-    assert!(
-        text.contains("Disco 5") && text.contains("INSTALAR"),
-        "{text}"
-    );
+    for expected in ["Disco 5", "se crea /home/ana"] {
+        let found = (0..90).any(|_| {
+            keys(&mut a, "<Down>");
+            render(&a, 80, 24).contains(expected)
+        });
+        assert!(found, "{expected}");
+    }
+    assert!(render(&a, 80, 24).contains("INSTALAR"));
 }
 #[test]
 fn wrong_phrase_does_nothing() {
@@ -223,14 +290,17 @@ fn wrong_phrase_does_nothing() {
     assert_eq!(type_phrase(ready(), ""), None);
 }
 #[test]
-fn right_phrase_applies() {
-    assert_eq!(type_phrase(ready(), "INSTALAR"), Some(Effect::Apply));
+fn right_phrase_checks_once_more_and_installs() {
+    assert_eq!(type_phrase(ready(), "INSTALAR"), Some(Effect::Check));
+    installing(ready());
 }
 #[test]
 fn nothing_is_applied_when_only_trying() {
     let mut a = at_summary(ready());
-    a.never_apply();
-    assert_eq!(keys(&mut a, "INSTALAR<Enter>"), None);
+    a.set_mode(Mode::DryRun);
+    assert_eq!(keys(&mut a, "INSTALAR<Enter>"), Some(Effect::Check));
+    assert_eq!(a.update(Msg::Checked(Ok(packages()))), None);
+    assert_eq!(a.screen(), Screen::Summary);
     assert!(render(&a, 80, 24).contains("no escribe"));
 }
 #[test]
@@ -258,12 +328,17 @@ fn deleted_partitions_are_named_in_the_summary() {
     assert!(text.contains("BORRAR Corsair MP600"));
 }
 fn failed(error: ApplyError, backups: &[&str]) -> App {
-    let mut a = at_summary(ready());
-    keys(&mut a, "INSTALAR<Enter>");
+    let mut a = installing(ready());
     for path in backups {
-        a.update(Msg::Progress(Progress::BackedUp(backup(path))));
+        let saved = Progress::BackedUp(backup(path));
+        a.update(Msg::Installing(Event::Disk(saved)));
     }
-    a.update(Msg::Applied(Err(error)));
+    let step = match error {
+        ApplyError::Format { .. } => Step::Mount,
+        _ => Step::Partitions,
+    };
+    let error = StepError::Disk(error);
+    a.update(Msg::Ended(Outcome::Stopped { step, error }));
     a
 }
 fn backup(path: &str) -> Backup {
@@ -286,7 +361,7 @@ fn table_error(path: &str, written: &[&str]) -> ApplyError {
 #[test]
 fn failure_offers_restore_only_when_possible() {
     let mut a = failed(table_error("/dev/vda", &[]), &["/dev/vda"]);
-    assert!(render(&a, 80, 24).contains("Restaurar tabla"));
+    assert!(render(&a, 80, 24).contains("restaurar tabla"));
     assert_eq!(keys(&mut a, "r"), Some(Effect::Restore));
     assert_eq!(keys(&mut a, "rq"), None); // running
     a.update(Msg::Restored(vec![("/dev/vda".into(), Ok(()))]));
@@ -298,7 +373,7 @@ fn failure_offers_restore_only_when_possible() {
         reason: "x".into(),
     };
     let mut a = failed(error, &["/dev/vda"]);
-    assert!(!render(&a, 80, 24).contains("Restaurar tabla"));
+    assert!(!render(&a, 80, 24).contains("restaurar tabla"));
     assert_eq!(keys(&mut a, "r"), None);
 }
 #[test]
@@ -329,7 +404,7 @@ fn restoring_tells_the_truth_about_every_disk() {
 #[test]
 fn nothing_to_restore_when_only_an_empty_disk_was_written() {
     let mut a = failed(table_error("/dev/vda", &[]), &[]);
-    assert!(!render(&a, 80, 24).contains("Restaurar tabla"));
+    assert!(!render(&a, 80, 24).contains("restaurar tabla"));
     assert_eq!(keys(&mut a, "r"), None);
 }
 #[test]
@@ -417,14 +492,13 @@ fn what_is_in_use_is_shown_and_explained() {
 }
 #[test]
 fn nothing_interrupts_the_writing() {
-    let mut a = at_summary(ready());
-    keys(&mut a, "INSTALAR<Enter>");
+    let mut a = installing(ready());
     let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
     assert_eq!(a.update(Msg::Key(ctrl_c)), None);
     assert_eq!(keys(&mut a, "<Esc>q"), None);
-    assert_eq!(a.screen(), Screen::Applying);
-    a.update(Msg::Applied(Ok(Applied { backups: vec![] })));
-    assert_eq!(a.screen(), Screen::Done);
+    assert_eq!(a.screen(), Screen::Installing);
+    a.update(Msg::Ended(Outcome::Installed));
+    assert_eq!(a.screen(), Screen::Finished);
 }
 #[test]
 fn looking_inside_shows_the_folders() {
@@ -491,7 +565,7 @@ fn disks_show_their_warnings() {
     let mut disks = vec![windows_nvme(), home_hdd()];
     disks[1].health = Health::Failing;
     disks[1].removable = true;
-    let a = App::new(Probe {
+    let a = probed(Probe {
         disks,
         hidden_boot_disk: None,
         unreadable: vec![],
@@ -507,7 +581,7 @@ fn help_and_no_disks() {
     let mut a = app();
     keys(&mut a, "<F1>");
     insta::assert_snapshot!(render(&a, 80, 24));
-    let mut none = App::new(Probe {
+    let mut none = probed(Probe {
         disks: vec![],
         hidden_boot_disk: None,
         unreadable: vec![],
@@ -575,7 +649,7 @@ fn a_whole_disk_filesystem_can_be_looked_at() {
 }
 #[test]
 fn unreadable_disks_are_listed_with_their_reason() {
-    let a = App::new(Probe {
+    let a = probed(Probe {
         disks: vec![windows_nvme()],
         hidden_boot_disk: None,
         unreadable: vec![Unreadable {
@@ -589,4 +663,466 @@ fn unreadable_disks_are_listed_with_their_reason() {
         "{text}"
     );
     assert!(text.contains("Input/output error"), "{text}");
+}
+
+// The screens around the disks.
+
+fn first(setup: Setup) -> App {
+    let probe = Probe {
+        disks: vec![windows_nvme(), home_hdd()],
+        hidden_boot_disk: None,
+        unreadable: vec![],
+    };
+    App::new(probe, setup)
+}
+#[test]
+fn the_other_screens_at_both_sizes() {
+    let mut a = first(Setup::example());
+    let look = |name: &str, a: &App| {
+        insta::assert_snapshot!(format!("{name}_80x24"), render(a, 80, 24));
+        insta::assert_snapshot!(format!("{name}_140x45"), render(a, 140, 45));
+    };
+    keys(&mut a, "<Down><Down>arg");
+    look("locale", &a);
+    keys(&mut a, "<Enter>");
+    a.update(Msg::Online(true));
+    look("network", &a);
+    look("software", &{
+        let mut a = App::for_draft(ready());
+        keys(&mut a, "<Tab>l");
+        a
+    });
+    let mut a = at_user(ready(), &[]);
+    keys(&mut a, "ana<Tab>secreta<Tab>secre");
+    look("user", &a);
+}
+#[test]
+fn walks_the_seven_screens_and_back() {
+    let mut a = first(Setup::example());
+    let header = |a: &App| render(a, 80, 24).lines().next().unwrap().to_string();
+    assert!(header(&a).contains("1/7"));
+    keys(&mut a, "<Right><Down><Right><Down>monte<Enter>");
+    a.update(Msg::Online(true));
+    assert!(header(&a).contains("2/7"));
+    keys(&mut a, "<Enter>");
+    assert!(header(&a).contains("3/7"));
+    keys(&mut a, "<Tab><End>n4G<Tab>FAT32<Tab>/boot<Enter>");
+    keys(&mut a, "<End>nresto<Tab>BTRFS<Tab>/<Enter><Right>");
+    assert!(header(&a).contains("4/7"));
+    keys(&mut a, "<Enter>");
+    assert!(header(&a).contains("5/7"));
+    keys(
+        &mut a,
+        "ana<Tab>secreta<Tab>secreta<Tab><Back><Tab> <Enter>",
+    );
+    assert!(header(&a).contains("6/7"));
+    let plan = a.plan().unwrap();
+    assert_eq!(plan.system.locale, "es_ES.UTF-8");
+    assert_eq!(plan.system.keyboard.layout, "es");
+    assert_eq!(plan.system.timezone, "America/Montevideo");
+    assert_eq!(
+        (plan.user.name.as_str(), plan.user.autologin),
+        ("ana", true)
+    );
+    assert_eq!(plan.system.hostname, "smoot");
+    for screen in [
+        Screen::User,
+        Screen::Software,
+        Screen::Disks,
+        Screen::Network,
+        Screen::Locale,
+    ] {
+        keys(&mut a, "<Esc>");
+        assert_eq!(a.screen(), screen);
+    }
+    keys(&mut a, "<Enter>");
+    a.update(Msg::Online(true));
+    keys(&mut a, "<Enter><Right><Enter><Enter>");
+    assert_eq!(a.screen(), Screen::Summary); // with the password still there
+    assert_eq!(a.plan(), Some(plan));
+    keys(&mut a, "INSTALAR<Enter>");
+    a.update(Msg::Checked(Ok(packages())));
+    assert!(header(&a).contains("7/7"), "{}", render(&a, 80, 24));
+}
+#[test]
+fn without_uefi_it_does_not_start() {
+    let mut setup = Setup::example();
+    setup.machine.uefi = false;
+    let mut a = first(setup);
+    assert!(render(&a, 80, 24).contains("sin UEFI"));
+    assert_eq!(keys(&mut a, "<Right><Down>x"), None);
+    assert_eq!(a.screen(), Screen::Locale);
+    assert_eq!(keys(&mut a, "<Enter>"), Some(Effect::Quit));
+}
+#[test]
+fn other_hardware_is_only_a_warning() {
+    let mut setup = Setup::example();
+    setup.machine.amd_cpu = false;
+    setup.machine.amd_gpu = false;
+    setup.machine.memory_bytes = 2 * GIB;
+    let mut a = first(setup);
+    let text = render(&a, 80, 24);
+    for expected in [
+        "procesador no es AMD",
+        "placa de video AMD",
+        "menos de 4 GB",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
+    assert_eq!(keys(&mut a, "<Enter>"), Some(Effect::CheckNetwork));
+}
+#[test]
+fn offline_cannot_continue() {
+    let mut a = first(Setup::example());
+    keys(&mut a, "<Enter><Enter>");
+    assert_eq!(a.screen(), Screen::Network); // nobody answered yet
+    a.update(Msg::Online(false));
+    let text = render(&a, 80, 24);
+    assert!(
+        text.contains("No hay internet") && text.contains("nmtui"),
+        "{text}"
+    );
+    keys(&mut a, "<Enter>");
+    assert_eq!(a.screen(), Screen::Network);
+    assert_eq!(keys(&mut a, "w"), Some(Effect::OpenNmtui));
+    assert_eq!(keys(&mut a, "<F5>"), Some(Effect::CheckNetwork));
+}
+#[test]
+fn an_answer_that_comes_late_does_not_count() {
+    let mut a = first(Setup::example());
+    keys(&mut a, "<Enter>");
+    let old = a.ticket();
+    keys(&mut a, "<F5>");
+    a.update(Msg::Answer(old, Box::new(Msg::Online(true))));
+    keys(&mut a, "<Enter>");
+    assert_eq!(a.screen(), Screen::Network);
+    a.update(Msg::Answer(a.ticket(), Box::new(Msg::Online(true))));
+    keys(&mut a, "<Enter>");
+    assert_eq!(a.screen(), Screen::Disks);
+}
+#[test]
+fn smooty_is_shown_but_cannot_be_chosen() {
+    let mut a = App::for_draft(ready());
+    keys(&mut a, "<Tab>l<Down><Down> ");
+    let text = render(&a, 80, 24);
+    assert!(text.contains("todavía no disponible"), "{text}");
+    assert!(text.contains("(•) Sin shell"), "{text}");
+    assert!(text.contains("Smooty todavía no está disponible"), "{text}");
+}
+#[test]
+fn f2_shows_the_password_while_typing() {
+    let mut a = at_user(ready(), &[]);
+    keys(&mut a, "ana<Tab>ñandú 1");
+    let shown = |a: &App| render(a, 80, 24).contains("ñandú 1");
+    assert!(!shown(&a) && render(&a, 80, 24).contains("•••••••"));
+    keys(&mut a, "<F2>");
+    assert!(shown(&a));
+    keys(&mut a, "<F2>");
+    assert!(!shown(&a));
+}
+#[test]
+fn a_different_iso_keyboard_is_mentioned() {
+    let mut setup = Setup::example();
+    setup.keyboard = Some("us".into());
+    let mut a = first(setup);
+    let says = |a: &App| render(a, 80, 24).contains("Acá el teclado está en “us”");
+    assert!(says(&a));
+    keys(&mut a, "<Enter>");
+    a.update(Msg::Online(true));
+    keys(&mut a, "<Enter><Down><Tab>eBTRFS<Tab>/<Enter>");
+    assert!(!says(&first(Setup::example())));
+    let mut unknown = Setup::example();
+    unknown.keyboard = None;
+    assert!(!says(&first(unknown)));
+}
+#[test]
+fn mistakes_in_the_account_are_explained_where_they_are() {
+    for (typed, expected) in [
+        ("<Enter>", "Falta el nombre de usuario"),
+        ("Ana<Enter>", "solo minúsculas"),
+        ("video<Enter>", "lo usa el sistema"),
+        ("ana<Enter>", "Falta la contraseña"),
+        ("ana<Tab>a<Tab>b<Enter>", "no son iguales"),
+        ("ana<Tab>a<Tab>a<Tab>-<Enter>", "nombre del equipo"),
+    ] {
+        let mut a = at_user(ready(), &[]);
+        assert_eq!(keys(&mut a, typed), None);
+        let text = render(&a, 80, 24);
+        assert!(text.contains(expected), "{typed}: {text}");
+        assert_eq!(a.screen(), Screen::User);
+    }
+}
+const ACCOUNT: &str = "ana<Tab>secreta<Tab>secreta<Enter>";
+#[test]
+fn an_existing_home_folder_asks() {
+    let mut a = at_user(ready(), &[("ana", 1234), ("beto", 1001)]);
+    assert_eq!(keys(&mut a, ACCOUNT), None);
+    assert!(render(&a, 80, 24).contains("ya está la carpeta de “ana”"));
+    keys(&mut a, "<Esc>");
+    assert_eq!(a.screen(), Screen::User);
+    assert_eq!(keys(&mut a, "<Enter><Enter>"), Some(Effect::Check));
+    let owner = Owner {
+        uid: 1234,
+        gid: 1234,
+    };
+    assert_eq!(a.plan().unwrap().user.reuse, Some(owner));
+
+    // another name gets a number that nobody has there
+    let mut a = at_user(ready(), &[("ana", 1234), ("beto", 1001)]);
+    keys(&mut a, "eva<Tab>secreta<Tab>secreta<Enter>");
+    let user = a.plan().unwrap().user;
+    assert_eq!((user.reuse, user.fresh_id), (None, 1235));
+}
+#[test]
+fn a_home_folder_of_the_system_cannot_be_used() {
+    for owner in [0, 999, 65534] {
+        let mut a = at_user(ready(), &[("ana", owner)]);
+        assert_eq!(keys(&mut a, ACCOUNT), None);
+        assert!(render(&a, 80, 24).contains("es del sistema: elegí otro"));
+        keys(&mut a, "<Enter>");
+        assert_eq!(a.screen(), Screen::User);
+    }
+}
+#[test]
+fn a_home_that_was_not_seen_does_not_pass() {
+    let mut a = App::for_draft(ready());
+    assert_eq!(keys(&mut a, "<Tab>l<Enter>"), Some(Effect::ReadHomes));
+    assert_eq!(keys(&mut a, ACCOUNT), None);
+    assert!(render(&a, 80, 24).contains("Todavía se está mirando"));
+    a.update(Msg::Homes(Err(PeekError::Mount("wrong fs type".into()))));
+    assert_eq!(keys(&mut a, "<Enter>"), None);
+    assert!(render(&a, 80, 24).contains("wrong fs type"));
+}
+#[test]
+fn a_kept_btrfs_home_lets_you_pick_a_subvolume() {
+    let mut disks = vec![windows_nvme(), home_hdd()];
+    disks[1].table.partitions[0].fs = Some(FsKind::Btrfs);
+    let mut draft = Draft::from_disks(disks);
+    draft.disks[0] = ready().disks[0].clone();
+    let mut a = App::for_draft(draft);
+    let ask = Effect::ListSubvolumes { disk: 1, number: 1 };
+    assert_eq!(keys(&mut a, "<Down><Tab>e<Tab>/home<Enter>"), Some(ask));
+    let found = vec!["@home".to_string(), "fotos".into()];
+    a.update(Msg::Subvolumes(Ok(found)));
+    let text = render(&a, 80, 24);
+    assert!(text.contains("(raíz)") && text.contains("@home"), "{text}");
+    keys(&mut a, "<Down><Enter>");
+    let subvol = |a: &App| a.draft().disks[1].parts[0].subvol.clone();
+    assert_eq!(subvol(&a).as_deref(), Some("@home"));
+    let mut b = at_summary(a.draft().clone());
+    keys(&mut b, "<Down>");
+    assert!(render(&b, 140, 45).contains("/home (subvolumen @home)"));
+    // an ext4 has none to choose
+    let mut a = app();
+    assert_eq!(keys(&mut a, "<Down><Tab>e<Tab>/home<Enter>"), None);
+}
+#[test]
+fn passwords_are_wiped_when_leaving() {
+    let ctrl_c = || Msg::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    let mut a = at_summary(ready());
+    assert!(a.has_password());
+    assert_eq!(a.update(ctrl_c()), Some(Effect::Quit));
+    assert!(!a.has_password());
+    let mut a = installing(ready());
+    assert_eq!(a.take_password().expose(), "secreta");
+    assert!(!a.has_password());
+}
+
+// The summary and the installation.
+
+/// Without the borders and with one space between words.
+fn words(a: &App) -> String {
+    let text = render(a, 80, 90);
+    let lines = text.lines().map(|l| l.trim_matches(['│', ' ']));
+    let all = lines.collect::<Vec<_>>().join(" ");
+    all.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+#[test]
+fn the_summary_has_everything() {
+    let a = at_summary(ready());
+    let text = words(&a);
+    for expected in [
+        "Corsair MP600",
+        "Español, Argentina",
+        "latam, la-latin1",
+        "America/Argentina/Buenos_Aires",
+        "Equipo smooty",
+        "ana, administra con sudo (grupo wheel)",
+        "root recibe la misma contraseña",
+        "Compositor Mango",
+        "Shell Sin shell",
+        "377, 1,1 GB para bajar",
+        "NetworkManager",
+        "Windows se suma al menú",
+        "hora local",
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+}
+#[test]
+fn the_summary_tells_what_happens_to_home() {
+    let mut a = at_user(ready(), &[("ana", 1234)]);
+    keys(&mut a, &format!("{ACCOUNT}<Enter>"));
+    let text = words(&a);
+    for expected in [
+        "se usa /home/ana, que ya existe",
+        "mango.bak-",
+        "/var/cache/home-ana",
+        "Paquetes calculando…",
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+    insta::assert_snapshot!(render(&a, 80, 45));
+}
+#[test]
+fn nothing_is_written_until_the_checks_pass() {
+    let mut a = at_summary(ready());
+    assert_eq!(keys(&mut a, "INSTALAR<Enter>"), Some(Effect::Check));
+    assert!(render(&a, 80, 24).contains("Comprobando"));
+    let missing = PreflightError::MissingPackages(vec!["mangowm".into()]);
+    assert_eq!(a.update(Msg::Checked(Err(missing))), None);
+    assert_eq!(a.screen(), Screen::Summary);
+    let text = words(&a);
+    assert!(text.contains("No se tocó ningún disco"), "{text}");
+    assert!(
+        text.contains("no están en los repositorios: mangowm"),
+        "{text}"
+    );
+    // the phrase again: nothing is kept from before
+    assert_eq!(keys(&mut a, "<Enter>"), None);
+    assert_eq!(keys(&mut a, "<F5>"), Some(Effect::Check));
+}
+#[test]
+fn the_check_that_is_running_is_enough() {
+    let mut a = at_user(ready(), &[]);
+    assert_eq!(keys(&mut a, ACCOUNT), Some(Effect::Check));
+    assert_eq!(keys(&mut a, "INSTALAR<Enter>"), None);
+    assert_eq!(a.update(Msg::Checked(Ok(packages()))), Some(START));
+}
+#[test]
+fn steps_show_done_current_and_pending() {
+    let mut a = installing(ready());
+    for step in &STEPS[..2] {
+        a.update(Msg::Installing(Event::Started(*step)));
+        a.update(Msg::Installing(Event::Finished(*step)));
+    }
+    a.update(Msg::Installing(Event::Started(Step::Base)));
+    for n in 1..60 {
+        let line = format!("installing package-{n}...");
+        a.update(Msg::Installing(Event::Line(line)));
+    }
+    insta::assert_snapshot!(render(&a, 80, 24));
+}
+#[test]
+fn a_failure_offers_what_makes_sense() {
+    let error = || StepError::Unexpected("algo".into());
+    for step in STEPS {
+        let mut a = stopped_at(step, error());
+        let text = render(&a, 80, 24);
+        for always in ["reintentar", "terminal", "registro", "salir", "algo"] {
+            assert!(text.contains(always), "{step:?}: {text}");
+        }
+        assert_eq!(text.contains("terminar sin shell"), step == Step::Shell);
+        assert!(!text.contains("restaurar tabla"));
+        let untouched = step == Step::Partitions;
+        assert_eq!(text.contains("No se escribió nada"), untouched, "{text}");
+        assert_eq!(
+            keys(&mut a, "<Enter>"),
+            Some(Effect::Install { from: step })
+        );
+        assert_eq!(keys(&mut a, "<Enter>"), None); // running
+    }
+    let mut a = stopped_at(Step::Shell, error());
+    let shell = Effect::Install { from: Step::Shell };
+    assert_eq!(keys(&mut a, "t"), Some(shell));
+    assert_eq!(a.plan().unwrap().shell, None);
+}
+#[test]
+fn a_table_half_written_cannot_be_retried_until_it_is_restored() {
+    let mut a = failed(table_error("/dev/vda", &[]), &["/dev/vda"]);
+    let text = render(&a, 80, 24);
+    assert!(
+        !text.contains("reintentar") && !text.contains("No se escribió nada"),
+        "{text}"
+    );
+    assert_eq!(keys(&mut a, "<Enter>"), None);
+    assert_eq!(keys(&mut a, "<Esc>"), None);
+    assert_eq!(a.screen(), Screen::Installing);
+    keys(&mut a, "r");
+    a.update(Msg::Restored(vec![("/dev/vda".into(), Ok(()))]));
+    assert_eq!(keys(&mut a, "<Enter>"), Some(START));
+}
+#[test]
+fn when_nothing_was_written_the_disks_can_be_chosen_again() {
+    let changed = ApplyError::DisksChanged {
+        path: "/dev/vda".into(),
+    };
+    let mut a = failed(changed, &[]);
+    keys(&mut a, "<Esc>");
+    assert_eq!(a.screen(), Screen::Disks);
+    assert_eq!(keys(&mut a, "<F5><Enter>"), Some(Effect::Rescan));
+}
+#[test]
+fn the_log_can_be_read_after_a_failure() {
+    let mut a = installing(ready());
+    for n in 0..100 {
+        a.update(Msg::Installing(Event::Line(format!("line {n}."))));
+    }
+    let error = StepError::Unexpected("algo".into());
+    let step = Step::Base;
+    a.update(Msg::Ended(Outcome::Stopped { step, error }));
+    keys(&mut a, "l");
+    assert!(render(&a, 80, 24).contains("line 99."));
+    keys(&mut a, &"<Up>".repeat(100));
+    assert!(render(&a, 80, 24).contains("line 0."));
+    keys(&mut a, "<Esc>");
+    assert!(render(&a, 80, 24).contains("algo"));
+}
+#[test]
+fn done_only_when_everything_passed() {
+    let mut a = installing(ready());
+    a.update(Msg::Ended(Outcome::Installed));
+    insta::assert_snapshot!(render(&a, 80, 24));
+    assert_eq!(keys(&mut a, "<Enter>"), Some(Effect::Reboot));
+    let mut a = installing(ready());
+    a.update(Msg::Ended(Outcome::WithProblems(vec![Failed {
+        label: "windows".into(),
+        detail: "the entry is gone".into(),
+    }])));
+    let text = render(&a, 80, 24);
+    assert!(text.contains("Instalado con problemas"), "{text}");
+    assert!(text.contains("La entrada de Windows"), "{text}");
+    assert!(
+        text.contains("the entry is gone") && !text.contains("Listo"),
+        "{text}"
+    );
+}
+#[test]
+fn an_unfinished_install_is_told_at_the_start() {
+    let mut a = first(Setup::example());
+    a.tell_unfinished(Unfinished {
+        step: Step::Base,
+        touched: vec!["/dev/vda".into()],
+        backups: vec![backup("/dev/vda")],
+    });
+    let text = render(&a, 80, 24);
+    for expected in ["Sistema base", "tabla cambiada: /dev/vda", "/b//dev/vda"] {
+        assert!(text.contains(expected), "{text}");
+    }
+    keys(&mut a, "<Enter>");
+    assert!(!render(&a, 80, 24).contains("Sistema base"));
+}
+#[test]
+fn a_click_chooses_a_line() {
+    let mut a = at_user(ready(), &[]);
+    let text = render(&a, 80, 24);
+    let row = text.lines().position(|l| l.contains("Nombre del equipo"));
+    a.update(Msg::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 5,
+        row: row.unwrap() as u16,
+        modifiers: KeyModifiers::NONE,
+    }));
+    keys(&mut a, "2");
+    assert!(render(&a, 80, 24).contains("smooty2"));
 }

@@ -1,0 +1,28 @@
+---
+source: crates/octopus/tests/screens.rs
+expression: "render(&a, 80, 24)"
+---
+ Octopus · 7/7 Instalación
+┌ Pasos ──────────────────┐┌ Listo ────────────────────────────────────────────┐
+│ [x] Particiones         ││ El sistema quedó instalado y pasó todas las       │
+│ [x] Formato y montaje   ││ comprobaciones.                                   │
+│ [x] Sistema base        ││                                                   │
+│ [x] Configuración       ││ Al reiniciar aparece el menú de arranque y        │
+│ [x] Usuario             ││ después la pantalla para entrar.                  │
+│ [x] Arranque            ││                                                   │
+│ [x] Compositor          ││ Ya se puede sacar el pendrive.                    │
+│ [x] Shell               ││                                                   │
+│ [x] Comprobación        ││ SUPER+Enter abre la terminal; SUPER+Espacio, el   │
+│                         ││ lanzador de programas.                            │
+│                         ││                                                   │
+│                         ││ El registro quedó en /var/log/octopus del sistema │
+│                         ││ nuevo.                                            │
+│                         ││                                                   │
+│                         ││                                                   │
+│                         ││                                                   │
+│                         ││                                                   │
+│                         ││                                                   │
+│                         ││                                                   │
+│                         ││                                                   │
+└─────────────────────────┘└───────────────────────────────────────────────────┘
+ Enter reiniciar  q salir sin reiniciar

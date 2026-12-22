@@ -2,10 +2,17 @@
 
 use octopus_core::disk::{Content, Disk, DiskKind, FsKind, LockReason, TableKind};
 use octopus_core::draft::{Draft, EditError};
-use octopus_core::rules::{Problem, Severity, check};
-use octopus_core::size::SizeError;
+use octopus_core::names::{NameError, PasswordError};
+use octopus_core::rules::{Problem, Severity, check as check_draft};
+use octopus_core::size::{GIB, SizeError, format_size};
 use octopus_system::apply::{ApplyError, Progress};
+use octopus_system::machine::Machine;
 use octopus_system::peek::PeekError;
+use octopus_system::preflight::PreflightError;
+use octopus_system::steps::{Step, StepError};
+
+use crate::app::Restore;
+use crate::installing::Installation;
 
 /// Cuts or pads to an exact width.
 pub fn fit(text: &str, width: usize) -> String {
@@ -194,7 +201,9 @@ pub fn problem(problem: &Problem, draft: &Draft) -> String {
             )
         }
         Problem::BootKept => {
-            "/boot se conserva: lo que ya tenga adentro sigue ocupando lugar.".into()
+            "/boot se conserva: si tiene un menú de arranque de Limine se renombra y se pone uno \
+             nuevo; lo demás queda y sigue ocupando lugar."
+                .into()
         }
         Problem::DiskFailing { disk } => {
             format!("{} está fallando.", model(&draft.disks[*disk].disk))
@@ -204,7 +213,7 @@ pub fn problem(problem: &Problem, draft: &Draft) -> String {
 
 /// What stops the user first, warnings last.
 pub fn problems(draft: &Draft) -> String {
-    let problems = check(draft);
+    let problems = check_draft(draft);
     let missing: Vec<_> = problems.iter().filter_map(missing).collect();
     let mut texts = Vec::new();
     if !missing.is_empty() {
@@ -246,51 +255,186 @@ pub fn progress(progress: &Progress) -> String {
     }
 }
 
-fn changed(error: &ApplyError) -> String {
-    let disks = error.touched().join(", ");
-    format!("Discos con la tabla cambiada: {disks}. No se formateó nada.")
+pub fn language(locale: &str) -> String {
+    let name = match locale {
+        "es_AR.UTF-8" => "Español, Argentina",
+        "es_ES.UTF-8" => "Español, España",
+        "es_MX.UTF-8" => "Español, México",
+        "en_US.UTF-8" => "Inglés, Estados Unidos",
+        other => other,
+    };
+    name.into()
 }
 
-/// What happened, and whether anything was written.
-pub fn apply_error(error: &ApplyError) -> (String, String) {
-    let nothing = "No se escribió nada en ningún disco.".to_string();
+pub const UNSUPPORTED: &str = "Esta computadora arrancó sin UEFI, o su procesador no es de 64 bits. \
+     Octopus no puede instalar así. Si la placa tiene UEFI, activalo en su configuración y volvé a \
+     arrancar el pendrive.";
+
+/// What this was not made for, though it may work.
+pub fn machine_warnings(machine: &Machine) -> Vec<&'static str> {
+    // the system never sees everything that is installed
+    let little = machine.memory_bytes < 7 * GIB / 2;
+    let warnings = [
+        (
+            !machine.amd_cpu,
+            "El procesador no es AMD: puede faltar su microcódigo.",
+        ),
+        (
+            !machine.amd_gpu,
+            "No hay placa de video AMD: puede faltar su controlador.",
+        ),
+        (
+            little,
+            "Hay menos de 4 GB de memoria: la instalación puede fallar.",
+        ),
+    ];
+    let shown = warnings.into_iter().filter(|(shown, _)| *shown);
+    shown.map(|(_, text)| text).collect()
+}
+
+pub fn user_error(error: NameError) -> &'static str {
     match error {
-        ApplyError::NotVirtual => (
-            "Esta versión solo escribe en discos virtuales, dentro de una máquina virtual.".into(),
-            nothing,
-        ),
-        ApplyError::DisksChanged { path } => (
-            format!("{path} ya no es como se mostró. Volvé a leer los discos con F5."),
-            nothing,
-        ),
-        ApplyError::InUse { node, by } => (
-            format!("{node} está en uso ({}). Cerrala y leé los discos con F5.", in_use(by)),
-            nothing,
-        ),
-        ApplyError::StaleKernel { path, written } => (
+        NameError::Empty => "Falta el nombre de usuario.",
+        NameError::TooLong => "El nombre de usuario es muy largo: hasta 32 letras.",
+        NameError::BadCharacter => {
+            "El nombre de usuario lleva solo minúsculas sin acento, números, - y _."
+        }
+        NameError::BadStart => "El nombre de usuario tiene que empezar con una minúscula o _.",
+        NameError::Taken => "Ese nombre lo usa el sistema: elegí otro.",
+    }
+}
+
+pub fn hostname_error(error: NameError) -> &'static str {
+    match error {
+        NameError::Empty => "Falta el nombre del equipo.",
+        NameError::TooLong => "El nombre del equipo es muy largo: hasta 63 letras.",
+        NameError::BadCharacter => {
+            "El nombre del equipo lleva solo letras sin acento, números y -."
+        }
+        NameError::BadStart => "El nombre del equipo no puede empezar ni terminar con -.",
+        NameError::Taken => "Ese nombre no se puede usar para el equipo.",
+    }
+}
+
+pub fn password_error(error: PasswordError) -> &'static str {
+    match error {
+        PasswordError::Empty => "Falta la contraseña.",
+        PasswordError::Mismatch => "Las dos contraseñas no son iguales. F2 las muestra.",
+        PasswordError::ControlCharacter => "La contraseña tiene un carácter que no se puede usar.",
+    }
+}
+
+pub fn preflight_error(error: &PreflightError) -> String {
+    match error {
+        PreflightError::Offline => "No hay internet.".into(),
+        PreflightError::Servers(reason) => format!("Los servidores no responden: {reason}"),
+        PreflightError::MissingPackages(names) => {
             format!(
-                "Algo está usando {path} y el sistema no pudo tomar la tabla nueva. Reiniciá \
-                 antes de volver a intentar."
-            ),
-            if written.is_empty() {
-                nothing
-            } else {
-                changed(error)
-            },
+                "Estos paquetes no están en los repositorios: {}",
+                names.join(", ")
+            )
+        }
+        PreflightError::NoSpace {
+            mount,
+            free_bytes,
+            needed_bytes,
+        } => {
+            let (free, needed) = (format_size(*free_bytes), format_size(*needed_bytes));
+            format!("{mount} se conserva y le quedan {free} libres: hacen falta {needed}.")
+        }
+        PreflightError::Closed { mount, reason } => {
+            format!("La partición de {mount} no se puede abrir: {reason}")
+        }
+        PreflightError::Run(error) => format!("No se pudo comprobar: {error}"),
+    }
+}
+
+pub fn step(step: Step) -> &'static str {
+    match step {
+        Step::Partitions => "Particiones",
+        Step::Mount => "Formato y montaje",
+        Step::Base => "Sistema base",
+        Step::Configure => "Configuración",
+        Step::User => "Usuario",
+        Step::Boot => "Arranque",
+        Step::Compositor => "Compositor",
+        Step::Shell => "Shell",
+        Step::Check => "Comprobación",
+    }
+}
+
+/// The checks at the end, by the name the code gives them.
+pub fn check(label: &str) -> &str {
+    match label {
+        "fstab" => "Los discos que se montan al arrancar",
+        "kernels" => "Los dos kernels en /boot y en el menú",
+        "boot options" => "Las opciones con que arranca cada kernel",
+        "firmware" => "La entrada de arranque en la placa",
+        "windows" => "La entrada de Windows",
+        "repositories" => "Los repositorios de CachyOS",
+        "packages" => "Los paquetes elegidos",
+        "user" => "El usuario, su contraseña y su carpeta",
+        "services" => "Los servicios que arrancan solos",
+        "login" => "La pantalla para entrar",
+        "mango" => "La configuración de Mango",
+        "kept partitions" => "Las particiones que se conservan",
+        "closing" => "Guardar todo y desmontar",
+        other => other,
+    }
+}
+
+pub fn step_error(error: &StepError) -> String {
+    match error {
+        StepError::NotVirtual => apply_error(&ApplyError::NotVirtual),
+        StepError::Disk(error) => apply_error(error),
+        StepError::Run(error) => error.to_string(),
+        StepError::Io { path, reason } => format!("No se pudo escribir {path}: {reason}"),
+        StepError::Unexpected(reason) => reason.clone(),
+    }
+}
+
+/// How the disks are after a step that stopped.
+pub fn what_was_written(installation: &Installation) -> String {
+    let disks = installation.touched().join(", ");
+    match installation.step {
+        _ if installation.nothing_written() => match installation.restore {
+            Restore::Finished(_) => "No se formateó nada y se puede volver a empezar.".into(),
+            _ => "No se escribió nada en ningún disco.".into(),
+        },
+        Step::Partitions => {
+            format!("Discos con la tabla cambiada: {disks}. No se formateó nada.")
+        }
+        Step::Mount => "Las tablas ya están escritas y se empezó a formatear: volver a la tabla \
+             anterior no recuperaría los datos. Reintentar formatea de nuevo."
+            .into(),
+        _ => "Los discos ya están listos. Reintentar repite solo este paso y lo que falta.".into(),
+    }
+}
+
+fn apply_error(error: &ApplyError) -> String {
+    match error {
+        ApplyError::NotVirtual => {
+            "Esta versión solo escribe en discos virtuales, dentro de una máquina virtual.".into()
+        }
+        ApplyError::DisksChanged { path } => {
+            format!("{path} ya no es como se mostró. Volvé a leer los discos con F5.")
+        }
+        ApplyError::InUse { node, by } => {
+            format!(
+                "{node} está en uso ({}). Cerrala y leé los discos con F5.",
+                in_use(by)
+            )
+        }
+        ApplyError::StaleKernel { path, .. } => format!(
+            "Algo está usando {path} y el sistema no pudo tomar la tabla nueva. Reiniciá antes de \
+             volver a intentar."
         ),
-        ApplyError::Rejected { path, reason } => (format!("{path}: {reason}"), nothing),
-        ApplyError::Table { path, reason, .. } => (
-            format!("Falló la tabla de {path}: {reason}"),
-            changed(error),
-        ),
-        ApplyError::KeptPartitionChanged { path, number, .. } => (
-            format!("La partición {number} de {path} tenía que quedar igual y no quedó igual."),
-            changed(error),
-        ),
-        ApplyError::Format { node, reason } => (
-            format!("Falló el formato de {node}: {reason}"),
-            "Ya se habían escrito las tablas y empezado los formatos: volver a la tabla anterior no recuperaría los datos.".into(),
-        ),
+        ApplyError::Rejected { path, reason } => format!("{path}: {reason}"),
+        ApplyError::Table { path, reason, .. } => format!("Falló la tabla de {path}: {reason}"),
+        ApplyError::KeptPartitionChanged { path, number, .. } => {
+            format!("La partición {number} de {path} tenía que quedar igual y no quedó igual.")
+        }
+        ApplyError::Format { node, reason } => format!("Falló el formato de {node}: {reason}"),
     }
 }
 

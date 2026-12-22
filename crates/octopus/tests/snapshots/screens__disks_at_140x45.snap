@@ -2,7 +2,7 @@
 source: crates/octopus/tests/screens.rs
 expression: "render(&App::for_draft(ready()), 140, 45)"
 ---
- Octopus · Discos
+ Octopus · 3/7 Discos
 ┌ Discos ────────────────────────────┐┌ Corsair MP600 · 931,5 GB · GPT ────────────────────────────────────────────────────────────────────┐
 │► Corsair MP600                NVMe ││█ █ █████████████████████████ █ █ █████████████████████████████████████████████████████████████████ │
 │  931,5 GB · TEST0001               ││                                                                                                    │
@@ -46,4 +46,4 @@ expression: "render(&App::for_draft(ready()), 140, 45)"
  Falta: nada.
 
  n nueva  e editar  d borrar  v mirar  t tabla nueva  L candado
- u deshacer  r rehacer  F5 releer  Tab zona  F1 ayuda  Esc salir  → seguir
+ u deshacer  r rehacer  F5 releer  Tab zona  F1 ayuda  Esc volver  → seguir

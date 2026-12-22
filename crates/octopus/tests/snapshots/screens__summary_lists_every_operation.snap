@@ -2,7 +2,7 @@
 source: crates/octopus/tests/screens.rs
 expression: "render(&app, 80, 24)"
 ---
- Octopus · Resumen
+ Octopus · 6/7 Resumen
 ┌ Esto es lo que va a pasar ───────────────────────────────────────────────────┐
 │ Corsair MP600 · TEST0001 · 931,5 GB · /dev/nvme0n1                           │
 │   se conserva  1   200 MB    FAT32                                           │
@@ -15,14 +15,14 @@ expression: "render(&app, 80, 24)"
 │ ST1000LM014 · TEST0002 · 931,5 GB · /dev/sda                                 │
 │   se conserva  1   931,5 GB  EXT4     /home                                  │
 │                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-└──────────────────────────────────────────────────────────────────────────────┘
+│ Sistema                                                                      │
+│   Idioma       Español, Argentina                                            │
+│   Teclado      Latinoamericano (latam, la-latin1)                            │
+│   Hora         America/Argentina/Buenos_Aires                                │
+│   Equipo       smooty                                                        │
+│   Compositor   Mango                                                         │
+└ ↓ hay más ───────────────────────────────────────────────────────────────────┘
  Para empezar, escribí: INSTALAR
  > █
 
- ↑↓ recorrer  Enter empezar  Esc volver
+ ↑↓ recorrer  F5 comprobar de nuevo  Enter empezar  Esc volver

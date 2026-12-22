@@ -131,7 +131,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
                 ("F5", "releer"),
                 ("Tab", "zona"),
                 ("F1", "ayuda"),
-                ("Esc", "salir"),
+                ("Esc", "volver"),
                 ("→", "seguir"),
             ],
         ),

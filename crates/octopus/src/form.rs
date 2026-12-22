@@ -106,6 +106,14 @@ impl Form {
         }
     }
 
+    /// Of the partition, unless it is new.
+    pub fn number(&self) -> Option<u32> {
+        match self.target {
+            Target::New(_) => None,
+            Target::Planned(number) | Target::Existing { number, .. } => Some(number),
+        }
+    }
+
     pub fn title(&self) -> String {
         match &self.target {
             Target::New(_) => "Partición nueva".into(),
