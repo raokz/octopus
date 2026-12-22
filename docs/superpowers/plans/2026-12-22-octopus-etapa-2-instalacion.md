@@ -4,7 +4,7 @@
 >
 > **Para quien lo ejecute:** SUB-SKILL REQUERIDA: `superpowers:executing-plans`. Los pasos usan casillas (`- [ ]`).
 
-**Objetivo:** Octopus instala un CachyOS con Mango en una máquina virtual con UEFI, el sistema arranca, se puede entrar con el usuario elegido y las particiones conservadas quedan idénticas.
+**Objetivo:** Octopus instala un Arch mínimo, con los repositorios de CachyOS y Mango, en una máquina virtual con UEFI; el sistema arranca, se puede entrar con el usuario elegido y las particiones conservadas quedan idénticas.
 
 **Arquitectura:** `octopus-core` suma el plan completo (`InstallPlan`), los archivos de componentes y el texto de cada archivo de configuración, todo como funciones puras. `octopus-system` ejecuta nueve pasos repetibles sobre ese plan. `octopus` agrega las pantallas que faltan. Los discos siguen usando la lista de operaciones de la etapa 1.
 
@@ -12,12 +12,21 @@
 
 **Diseño:** `docs/superpowers/specs/2026-12-22-octopus-design.md`, secciones 2, 4, 5 (`/home` y BTRFS), 6, 7, 8 y 9.
 
+## Lo que pidió el usuario
+
+El 22/12/2026, al revisar la primera versión de este plan: **la instalación es mínima, Arch más los [repositorios optimizados de CachyOS](https://wiki.cachyos.org/es/features/optimized_repos/)**. Nada de lo que la distribución agrega: ni `fish`, ni `zsh`, ni sus ajustes. Quedan los dos kernels de CachyOS, Mango mínimo y nada de instantáneas.
+
+De CachyOS se instalan solo cuatro cosas: las llaves, las listas de servidores, los kernels y la versión de `pacman` que viene en su repositorio. El sistema se identifica como Arch Linux y la consola es `bash`.
+
 ## Para confirmar al aprobar
 
 Cosas que el diseño no decía, o que cambian después de probarlas. Aprobar el plan las aprueba.
 
 | Decisión | Motivo |
 |---|---|
+| Salen el cortafuegos, Bluetooth, los perfiles de energía, `git`, `base-devel`, los paquetes de 32 bits, Firefox y Thunar | No son mínimos. En la prueba no quedó ningún puerto abierto. Lo que necesite Smooty lo va a traer su paquete |
+| El repositorio `multilib` queda apagado, como en Arch | Solo hace falta para programas de 32 bits, como Steam |
+| Menú de arranque en un archivo fijo, sin las herramientas de CachyOS | Los kernels conservan el nombre de archivo al actualizarse. Un aviso de `pacman` renueva Limine |
 | Se agregan `fuzzel` (lanzador de apps) y `xdg-desktop-portal-gtk` (ventanas para abrir archivos) | Sin Smooty no habría cómo abrir una app, y el portal de `wlr` solo cubre capturas |
 | Octopus trae su propia configuración de Mango | La de fábrica abre `foot` y `rofi`, que no se instalan, y usa teclado de Estados Unidos |
 | `/home` también espera 10 segundos, no 90 | Sigue siendo obligatorio. Sin el disco, la pantalla quedaba negra más de un minuto antes de la consola de emergencia |
@@ -27,21 +36,19 @@ Cosas que el diseño no decía, o que cambian después de probarlas. Aprobar el 
 
 ## Lo que ya se comprobó
 
-El 22/12/2026 se hizo a mano una instalación completa en imágenes descartables, con los paquetes de ese día. Los textos de configuración de este plan salen de ahí.
+El 22/12/2026 se hizo a mano la instalación mínima completa en imágenes descartables, con los paquetes de ese día. Los textos de configuración de este plan salen de ahí.
 
 | Qué | Resultado |
 |---|---|
-| Nombres de paquetes | Todos existen. Los de 32 bits son `lib32-mesa` y `lib32-vulkan-radeon`; la letra, `ttf-jetbrains-mono-nerd` |
-| Tamaño | 561 paquetes, 1,46 GiB de descarga, 2,9 GiB ocupados en BTRFS comprimido. `pacstrap` tardó 69 segundos con todo bajado |
+| Tamaño | 377 paquetes, 1,1 GiB de descarga y 2,1 GiB ocupados en BTRFS comprimido. La versión anterior tenía 561 y 1,5 GiB. `pacstrap` tardó 55 segundos con todo bajado |
+| Qué hay de CachyOS | `cachyos-keyring`, `cachyos-mirrorlist`, `cachyos-v4-mirrorlist`, `linux-cachyos` y `linux-cachyos-lts`. Ni `fish` ni `zsh` |
 | Repositorios `znver4` | Se instalan y arrancan en una máquina virtual con `-cpu host` |
 | Un servidor trabado | Corta toda la descarga si es el único de ese repositorio. Van tres por repositorio |
-| Menú de arranque | **`pacstrap` termina bien y no lo crea.** Lo crea `limine-update`. En `/boot` quedan copias sueltas de los kernels, que se borran |
-| Orden del menú | Sin `BOOT_ORDER`, el kernel de repuesto queda primero |
-| Windows | La entrada `guid(PARTUUID):/EFI/Microsoft/Boot/bootmgfw.efi` arranca el programa de la otra partición y sobrevive a `limine-update`. Se probó con un sustituto, no con Windows |
-| Entrada de la placa | `limine-install` la crea primera y conserva la de Windows |
-| Instantáneas | `cachyos-snapper-support` se configura solo dentro de `chroot`. Una instantánea nueva aparece en el menú. Arrancar desde ella no se probó |
-| `pacman.conf` del sistema nuevo | **Viene sin los repositorios de CachyOS** ni `multilib`. Hay que escribirlo |
-| Entrada | `tuigreet` en español, con y sin contraseña. `mango-session.target` queda activo |
+| `pacman.conf` del sistema nuevo | **Viene sin los repositorios de CachyOS.** Hay que escribirlo |
+| Menú de arranque fijo | Arrancan los dos kernels. Al reinstalar el kernel y Limine con `pacman`, sus archivos en `/boot` se renuevan solos |
+| Windows | La entrada `guid(PARTUUID):/EFI/Microsoft/Boot/bootmgfw.efi` arranca el programa de la otra partición. Se probó con un sustituto, no con Windows |
+| Entrada de la placa | La de Limine queda primera y se conserva la de Windows |
+| Escritorio | `tuigreet` en español, con y sin contraseña; Mango abre `kitty`; el sonido responde; ninguna unidad fallida |
 | Sin `/home` | Consola de emergencia a los 10 segundos; acepta la contraseña de root |
 | Sin un disco adicional | Arranca y se puede entrar |
 
@@ -54,7 +61,7 @@ El 22/12/2026 se hizo a mano una instalación completa en imágenes descartables
 - Las contraseñas viajan solo por entrada estándar. No aparecen en `Debug`, registros, plan, errores ni argumentos.
 - Lo que está dentro de la carpeta personal se toca solo con `arch-chroot -u <usuario>`: un enlace simbólico ajeno, seguido desde afuera, terminaría escribiendo en la ISO.
 - Cada paso se puede repetir después de una falla o de un corte.
-- Listas de paquetes y servicios en `components/*.toml`, no en el código.
+- Listas de paquetes y servicios en `components/*.toml`, no en el código. **No se agrega ningún paquete que no esté en este plan** sin preguntarle al usuario.
 - El repositorio es público: sin contraseñas reales, series, correos ni rutas personales.
 - No se copia código de CachyOS, Calamares, archinstall ni `raokz/smoothie`.
 
@@ -147,16 +154,15 @@ En `tests/vm.rs`, `restoring_an_mbr_table_leaves_no_gpt()`: disco MBR con 446 by
 
 ```rust
 pub enum Kind { Compositor, Shell }
-pub enum When { Always, BtrfsRoot, Xfs, Exfat, Ntfs }
+pub enum When { Always, Btrfs, Ext4, Xfs, Exfat, Ntfs }   // some mounted partition has that format
 pub struct Group { pub name: String, pub when: When, pub packages: Vec<String> }
-pub struct Service { pub name: String, pub when: When }
 pub struct FileCopy { pub source: String, pub target: String }
 pub struct Component {
     pub id: String, pub kind: Kind, pub name: String, pub description: String, pub available: bool,
     pub packages: Vec<String>, pub compositors: Vec<String>, pub user_services: Vec<String>,
     pub session_command: Option<String>, pub session_target: Option<String>, pub files: Vec<FileCopy>,
 }
-pub struct Catalog { pub groups: Vec<Group>, pub services: Vec<Service>, pub components: Vec<Component>, /* private: file contents */ }
+pub struct Catalog { pub groups: Vec<Group>, pub services: Vec<String>, pub components: Vec<Component>, /* private: file contents */ }
 pub enum CatalogError { Syntax { file: String, reason: String }, Duplicate(String), MissingFile(String), BadTarget(String), UnknownCompositor { shell: String, compositor: String }, NoSession(String) }
 impl Catalog {
     pub fn embedded() -> Result<Self, CatalogError>;                                    // include_str!
@@ -170,21 +176,20 @@ impl Catalog {
 
 | Grupo | `when` | Paquetes |
 |---|---|---|
-| `base` | `always` | `base base-devel linux-firmware amd-ucode cachyos-settings cachyos-hooks cachyos-keyring cachyos-mirrorlist cachyos-v3-mirrorlist cachyos-v4-mirrorlist networkmanager sudo btrfs-progs dosfstools e2fsprogs ufw power-profiles-daemon git nano` |
+| `base` | `always` | `base linux-firmware amd-ucode networkmanager sudo dosfstools nano` |
+| `repositories` | `always` | `cachyos-keyring cachyos-mirrorlist` |
 | `kernel` | `always` | `linux-cachyos linux-cachyos-lts` |
-| `boot` | `always` | `limine limine-mkinitcpio-hook efibootmgr` |
-| `snapshots` | `btrfs-root` | `cachyos-snapper-support limine-snapper-sync` |
-| `video` | `always` | `mesa vulkan-radeon lib32-mesa lib32-vulkan-radeon` |
-| `audio` | `always` | `pipewire pipewire-pulse pipewire-alsa wireplumber bluez bluez-utils` |
-| `desktop` | `always` | `polkit-gnome greetd greetd-tuigreet noto-fonts noto-fonts-emoji ttf-jetbrains-mono-nerd` |
-| `apps` | `always` | `kitty firefox thunar fuzzel` |
-| `xfs`, `exfat`, `ntfs` | su formato | `xfsprogs`; `exfatprogs`; `ntfs-3g` |
+| `boot` | `always` | `limine efibootmgr` |
+| `video` | `always` | `mesa vulkan-radeon` |
+| `audio` | `always` | `pipewire pipewire-pulse wireplumber` |
+| `desktop` | `always` | `polkit-gnome greetd greetd-tuigreet noto-fonts noto-fonts-emoji ttf-jetbrains-mono-nerd kitty fuzzel` |
+| `btrfs`, `ext4`, `xfs`, `exfat`, `ntfs` | su formato | `btrfs-progs`; `e2fsprogs`; `xfsprogs`; `exfatprogs`; `ntfs-3g` |
 
-Servicios: `NetworkManager bluetooth ufw systemd-timesyncd fstrim.timer power-profiles-daemon greetd`, siempre; `limine-snapper-sync snapper-cleanup.timer`, con `btrfs-root`.
+Servicios: `NetworkManager systemd-timesyncd fstrim.timer greetd`. La lista de servidores `v3` o `v4` la agrega `packages()` según la CPU.
 
 `mango.toml`: el del diseño, con `mangowm xorg-xwayland xdg-desktop-portal-wlr xdg-desktop-portal-gtk`. `smooty.toml`: `available = false`, `compositors = ["mango"]`, `user_services = ["smooty.service", "smooty-guard.service"]`, sin paquetes.
 
-`mango/config.conf`, escrito desde cero: `xkb_rules_layout=@LAYOUT@`, `xkb_rules_variant=@VARIANT@`; `SUPER,Return` abre `kitty`; `SUPER,space` abre `fuzzel`; `SUPER,e` abre `thunar`; `SUPER,q` cierra; `SUPER+SHIFT,e` sale; `SUPER` con flechas mueve el foco; `SUPER,1` a `9` cambia de escritorio y con `SHIFT` lleva la ventana; `exec-once` del agente de `polkit-gnome`; última línea, `source_optional=./smooty.conf`.
+`mango/config.conf`, escrito desde cero: `xkb_rules_layout=@LAYOUT@`, `xkb_rules_variant=@VARIANT@`; `SUPER,Return` abre `kitty`; `SUPER,space` abre `fuzzel`; `SUPER,q` cierra; `SUPER+SHIFT,e` sale; `SUPER` con flechas mueve el foco; `SUPER,1` a `9` cambia de escritorio y con `SHIFT` lleva la ventana; `exec-once` del agente de `polkit-gnome`; última línea, `source_optional=./smooty.conf`.
 
 - [ ] **Paso 2: pruebas que fallan**
 
@@ -194,12 +199,13 @@ Servicios: `NetworkManager bluetooth ufw systemd-timesyncd fstrim.timer power-pr
     // misspelt key, same id twice, file that does not exist, target "../x" and "/etc/x", shell for an unknown compositor, compositor without session_command
     for (files, expected) in bad_catalogs() { assert_eq!(parse(files).unwrap_err(), expected); }
 }
-#[test] fn every_program_in_the_mango_config_is_installed() { /* first word of each spawn is in: kitty, fuzzel, thunar */ }
+#[test] fn nothing_extra_gets_in() { insta::assert_snapshot!(all_packages(&Catalog::embedded().unwrap())); }
+#[test] fn every_program_in_the_mango_config_is_installed() { /* first word of each spawn is in: kitty, fuzzel */ }
 ```
 
 - [ ] **Paso 3:** `cargo test -p octopus-core component`. Esperado: no compila.
 - [ ] **Paso 4: implementar** con `deny_unknown_fields`. `available` vale `true` si falta.
-- [ ] **Paso 5:** misma orden. Esperado: 3 pruebas pasan. Commit: `feat(core): components`.
+- [ ] **Paso 5:** misma orden. Esperado: 4 pruebas pasan. Commit: `feat(core): components`.
 
 ---
 
@@ -213,6 +219,7 @@ Servicios: `NetworkManager bluetooth ufw systemd-timesyncd fstrim.timer power-pr
 
 ```rust
 pub enum CpuLevel { Base, V3, V4, Znver4 }
+impl CpuLevel { pub fn mirrorlist(self) -> Option<&'static str>; }   // V3: cachyos-v3-mirrorlist; V4 and Znver4: cachyos-v4-mirrorlist
 pub struct Keyboard { pub name: String, pub layout: String, pub variant: String, pub console: String }
 pub fn keyboards() -> Vec<Keyboard>;   // Latinoamericano latam/la-latin1 first; España es/es; EE. UU. us/us; EE. UU. internacional us+intl/us-acentos
 pub const LOCALES: [&str; 4];          // es_AR, es_ES, es_MX, en_US, all ".UTF-8"
@@ -224,7 +231,6 @@ pub struct Mount { pub node: String, pub path: String, pub fs: FsKind, pub subvo
 impl InstallPlan {
     pub fn mounts(&self) -> Vec<Mount>;                              // parents first, swap last
     pub fn packages(&self, catalog: &Catalog) -> Vec<String>;        // sorted, no repeats
-    pub fn services(&self, catalog: &Catalog) -> Vec<String>;
 }
 pub fn windows_boot(draft: &Draft) -> Option<String>;
 pub fn cache_on_root(draft: &Draft) -> bool;                         // /home on an Hdd and / not
@@ -251,7 +257,7 @@ fn mounts_of_this_pc() {
 #[test] fn extra_mounts_are_optional() { /* /mnt/datos: required false, options contain "nofail" and "x-systemd.device-timeout=10s" */ }
 #[test] fn home_waits_ten_seconds_but_is_required() { /* no nofail, has the timeout */ }
 #[test] fn a_windows_partition_is_mounted_read_only() { /* locked NTFS at /mnt/windows: options contain "ro" */ }
-#[test] fn packages_follow_the_choices() { /* ext4 root: no limine-snapper-sync; exFAT mounted: exfatprogs; ready(): both kernels, mangowm once */ }
+#[test] fn packages_follow_the_choices() { /* no BTRFS: no btrfs-progs; exFAT mounted: exfatprogs; Znver4: cachyos-v4-mirrorlist and not v3; ready(): both kernels, mangowm once */ }
 #[test] fn user_names() {
     for ok in ["ana", "_x", "a-b9"] { assert_eq!(check_user(ok), Ok(())); }
     for (bad, why) in [("", Empty), ("9a", BadStart), ("Ana", BadCharacter), ("ñ", BadCharacter), ("a b", BadCharacter), ("root", Taken), ("http", Taken), ("video", Taken), ("greeter", Taken), (&"a".repeat(33), TooLong)] { assert_eq!(check_user(bad), Err(why)); }
@@ -278,10 +284,8 @@ fn mounts_of_this_pc() {
 pub fn fstab(mounts: &[Mount], uuids: &BTreeMap<String, String>) -> Result<String, String>; // Err(node without uuid)
 pub fn pacman_conf(packaged: &str, cpu: CpuLevel) -> Option<String>;   // for the new system; None if [core] is missing
 pub fn live_pacman_conf(cpu: CpuLevel) -> String;                      // for pacstrap, with explicit servers
-pub fn limine_default(root_uuid: &str, root_fs: &FsKind) -> String;
-pub const LIMINE_HEADER: &str = "timeout: 5\ndefault_entry: 2\n";
-pub fn windows_entry(partuuid: &str) -> String;
-pub const MKINITCPIO_BTRFS: &str = "HOOKS+=(sd-btrfs-overlayfs)\n";
+pub fn limine_conf(root_uuid: &str, root_fs: &FsKind, windows: Option<&str>) -> String;   // windows: PARTUUID
+pub const LIMINE_HOOK: &str;                                           // etc/pacman.d/hooks/90-limine.hook
 pub fn locale_gen(packaged: &str, locale: &str) -> String;             // uncomments the choice and en_US
 pub fn greetd(session_command: &str, autologin: Option<&str>) -> String;
 pub const SUDOERS: &str = "%wheel ALL=(ALL:ALL) ALL\n";
@@ -293,17 +297,21 @@ pub fn fill(template: &str, keyboard: &Keyboard) -> String;            // @LAYOU
 
 ```rust
 #[test]
-fn limine_for_btrfs() {
-    assert_eq!(limine_default("AAAA-1", &FsKind::Btrfs), concat!(
-        "ESP_PATH=\"/boot\"\n",
-        "KERNEL_CMDLINE[default]=\"root=UUID=AAAA-1 rootflags=subvol=/@ rw quiet\"\n",
-        "BOOT_ORDER=\"linux-cachyos, *, *fallback, Snapshots\"\n",
-        "FIND_BOOTLOADERS=no\n"));
+fn boot_menu() {
+    assert_eq!(limine_conf("AAAA-1", &FsKind::Btrfs, Some("BBBB")), concat!(
+        "timeout: 5\n",
+        "\n/Arch Linux (linux-cachyos)\n    protocol: linux\n    path: boot():/vmlinuz-linux-cachyos\n",
+        "    module_path: boot():/initramfs-linux-cachyos.img\n    cmdline: root=UUID=AAAA-1 rootflags=subvol=/@ rw quiet\n",
+        "\n/Arch Linux (linux-cachyos-lts)\n    protocol: linux\n    path: boot():/vmlinuz-linux-cachyos-lts\n",
+        "    module_path: boot():/initramfs-linux-cachyos-lts.img\n    cmdline: root=UUID=AAAA-1 rootflags=subvol=/@ rw quiet\n",
+        "\n/Windows\n    protocol: efi\n    path: guid(BBBB):/EFI/Microsoft/Boot/bootmgfw.efi\n"));
 }
-#[test] fn limine_for_ext4_has_no_rootflags() { /* same, without rootflags */ }
+#[test] fn boot_menu_for_ext4_has_no_rootflags() { /* same, without rootflags; None: no /Windows */ }
 #[test]
-fn windows() {
-    assert_eq!(windows_entry("BBBB"), "\n/Windows\n    comment: Windows Boot Manager\n    protocol: efi\n    path: guid(BBBB):/EFI/Microsoft/Boot/bootmgfw.efi\n");
+fn limine_is_renewed_by_pacman() {
+    assert_eq!(LIMINE_HOOK, concat!("[Trigger]\nOperation = Install\nOperation = Upgrade\nType = Package\nTarget = limine\n\n",
+        "[Action]\nDescription = Updating Limine in /boot...\nWhen = PostTransaction\n",
+        "Exec = /usr/bin/install -D /usr/share/limine/BOOTX64.EFI /boot/EFI/limine/limine_x64.efi\n"));
 }
 #[test]
 fn login() {
@@ -313,7 +321,7 @@ fn login() {
 }
 #[test] fn new_system_repositories() {
     // from the packaged file: options kept, Architecture = x86_64 x86_64_v3 x86_64_v4, then in this order:
-    // cachyos-znver4, cachyos-core-znver4, cachyos-extra-znver4 (cachyos-v4-mirrorlist), cachyos (cachyos-mirrorlist), core, extra, multilib (mirrorlist)
+    // cachyos-znver4, cachyos-core-znver4, cachyos-extra-znver4 (cachyos-v4-mirrorlist), cachyos (cachyos-mirrorlist), core, extra (mirrorlist); multilib stays commented out, as packaged
     insta::assert_snapshot!(pacman_conf(PACKAGED, CpuLevel::Znver4).unwrap());
     assert!(!pacman_conf(PACKAGED, CpuLevel::Base).unwrap().contains("znver4"));
 }
@@ -324,7 +332,7 @@ fn login() {
 
 - [ ] **Paso 2:** `cargo test -p octopus-core config`. Esperado: no compila.
 - [ ] **Paso 3: implementar.** Niveles: V3 usa `cachyos-v3`, `cachyos-core-v3`, `cachyos-extra-v3` con `cachyos-v3-mirrorlist`; V4, lo mismo con `v4`; Base, solo `cachyos`. Servidores en vivo: `cdn77.cachyos.org`, `cdn.cachyos.org` y `mirror.cachyos.org`, en `/repo/x86_64_v4/$repo`, `/repo/x86_64_v3/$repo` o `/repo/x86_64/$repo`; para Arch, `geo.mirror.pkgbuild.com`, `mirrors.kernel.org/archlinux` y `mirror.rackspace.com/archlinux`, en `/$repo/os/$arch`. En `fstab`, la última columna es 1 para `/` en ext4, 2 para el resto de ext4 y FAT32, y 0 para BTRFS, XFS, NTFS, exFAT y swap.
-- [ ] **Paso 4:** misma orden. Esperado: 9 pruebas pasan. Commit: `feat(core): configuration files`.
+- [ ] **Paso 4:** misma orden. Esperado: 8 pruebas pasan. Commit: `feat(core): configuration files`.
 
 ---
 
@@ -389,7 +397,7 @@ pub fn check_space(runner: &dyn CommandRunner, plan: &InstallPlan, mount_dir: &P
 ```
 
 - [ ] **Paso 2:** `cargo test -p octopus-system preflight`. Esperado: no compila.
-- [ ] **Paso 3: implementar.** Red: `curl --silent --fail --max-time 8 --output /dev/null https://cdn77.cachyos.org`, y si falla, `https://geo.mirror.pkgbuild.com`. Resolver: `pacman -Sy` y `pacman -Sp --print-format "%r/%n %s"`. El espacio de lo conservado se lee con `peek`. Lo que se crea o formatea ya cumple los mínimos de la etapa 1.
+- [ ] **Paso 3: implementar.** Red: `curl --silent --fail --head --location --max-time 8` a `https://cdn77.cachyos.org/repo/x86_64/cachyos/cachyos.db` y, si falla, a `https://geo.mirror.pkgbuild.com/core/os/x86_64/core.db`. La raíz de esos sitios responde 404: no sirve para probar. Resolver: `pacman -Sy` y `pacman -Sp --print-format "%r/%n %s"`. El espacio de lo conservado se lee con `peek`. Lo que se crea o formatea ya cumple los mínimos de la etapa 1.
 - [ ] **Paso 4:** misma orden. Esperado: 6 pruebas pasan. Commit: `feat(system): check everything before touching disks`.
 
 ---
@@ -421,14 +429,14 @@ pub fn unmount(ctx: &Context) -> Result<(), RunError>;
     // mkfs, mount root, "btrfs subvolume create" for @ @root @srv @cache @tmp @log, umount, then the eight mounts of mounts()
 }
 #[test] fn mounting_again_starts_clean() { /* target already mounted: umount --recursive comes first; no subvolume left from before */ }
-#[test] fn boot_options_exist_before_pacstrap() { /* when pacstrap is called, etc/default/limine has root=UUID= and etc/mkinitcpio.conf.d/octopus.conf exists */ }
+#[test] fn the_console_keyboard_exists_before_pacstrap() { /* when pacstrap is called, etc/vconsole.conf and etc/locale.conf exist; etc/fstab does not */ }
 #[test] fn base_uses_only_our_servers() { /* pacstrap -K -C <config>; -c only with shared_cache */ }
 #[test] fn base_can_be_repeated() { /* leftover var/lib/pacman/db.lck is removed; packages are asked again with --needed */ }
 #[test] fn table_backups_reach_the_new_disk() { /* after Mount, var/log/octopus/tables has the files of state/tables */ }
 ```
 
 - [ ] **Paso 2:** `cargo test -p octopus-system steps`. Esperado: no compila.
-- [ ] **Paso 3: implementar.** `Mount` formatea con `format_disks` y monta; repetirlo vuelve a formatear solo lo que el plan manda formatear, y no se ofrece después de `Base`. Antes de `pacstrap` se escriben `etc/default/limine`, `etc/mkinitcpio.conf.d/octopus.conf` (con BTRFS), `etc/vconsole.conf` y `etc/locale.conf`. `fstab` no: el paquete `filesystem` lo dejaría como `.pacnew`. El identificador de `/` se lee con `blkid --probe`. En una partición BTRFS conservada se monta el subvolumen elegido y no se crea ninguno.
+- [ ] **Paso 3: implementar.** `Mount` formatea con `format_disks` y monta; repetirlo vuelve a formatear solo lo que el plan manda formatear, y no se ofrece después de `Base`. Antes de `pacstrap` se escriben `etc/vconsole.conf` y `etc/locale.conf`, porque la imagen de arranque toma de ahí el teclado. `fstab` no: el paquete `filesystem` lo dejaría como `.pacnew`. Los identificadores se leen con `blkid --probe`. En una partición BTRFS conservada se monta el subvolumen elegido y no se crea ninguno.
 - [ ] **Paso 4:** misma orden. Esperado: 7 pruebas pasan. Commit: `feat(system): partition, mount and base system`.
 
 ---
@@ -442,7 +450,7 @@ pub fn unmount(ctx: &Context) -> Result<(), RunError>;
 - [ ] **Paso 1: pruebas que fallan**
 
 ```rust
-#[test] fn configures_the_new_system() { /* fstab, pacman.conf, hostname, locale.gen, localtime link, sudoers 0440, ufw ENABLED=yes, greetd; locale-gen in chroot; systemctl --root enable with services() */ }
+#[test] fn configures_the_new_system() { /* fstab, pacman.conf, hostname, locale.gen, localtime link, sudoers 0440, greetd; locale-gen in chroot; systemctl --root enable with catalog.services */ }
 #[test] fn local_clock_only_with_windows() { /* windows_boot Some: etc/adjtime == ADJTIME_LOCAL; None: no file */ }
 #[test] fn configuring_twice_gives_the_same_files() {}
 #[test] fn a_new_user() { /* useradd --create-home --groups wheel --shell /bin/bash ana */ }
@@ -455,10 +463,10 @@ pub fn unmount(ctx: &Context) -> Result<(), RunError>;
     assert!(calls.iter().all(|c| !c.to_string().contains("a:b'c")));
 }
 #[test] fn cache_moves_to_the_fast_disk() { /* cache_on_root: var/cache/home-ana, 0700, owned by the user; ~/.cache absent or a dangling link: linked; a real folder: untouched */ }
-#[test] fn boot_writes_the_menu() { /* order: header, limine-install, limine-update, windows entry; stray boot/vmlinuz-* and boot/initramfs-*.img are gone */ }
-#[test] fn boot_twice_has_one_windows_entry() {}
+#[test] fn boot_writes_the_menu() { /* limine.conf, hook, BOOTX64.EFI copied to EFI/limine/limine_x64.efi and EFI/BOOT/BOOTX64.EFI, then efibootmgr --create --label Limine on the /boot partition */ }
+#[test] fn boot_twice_has_one_firmware_entry() { /* an entry with this PARTUUID and path already exists: not created again, only put first; the others keep their order */ }
 #[test] fn an_old_menu_is_set_aside() { /* kept /boot with limine.conf: renamed to limine.conf.before-octopus, never over an earlier one */ }
-#[test] fn boot_fails_if_a_kernel_is_missing_from_the_menu() { /* limine-update exits 0 but writes one kernel: Unexpected */ }
+#[test] fn boot_fails_if_a_kernel_file_is_missing() { /* no initramfs-linux-cachyos-lts.img: Unexpected names it, and the menu is not written */ }
 ```
 
 - [ ] **Paso 2:** `cargo test -p octopus-system steps`. Esperado: fallan las 12 nuevas.
@@ -480,8 +488,8 @@ pub fn unmount(ctx: &Context) -> Result<(), RunError>;
 #[test] fn without_shell_the_step_does_nothing() {}
 #[test] fn each_check_can_fail() {
     // start from a good system, break one thing, expect exactly that label
-    for (break_it, label) in [(drop_fstab_device, "fstab"), (drop_lts_entry, "kernels"), (wrong_root_uuid, "boot options"), (drop_nvram_entry, "firmware"), (drop_windows_nvram, "windows"),
-        (empty_shadow, "user"), (wrong_home_owner, "user"), (disable_greetd, "services"), (ufw_off, "firewall"), (bad_mango, "mango"), (drop_package, "packages"), (move_kept_partition, "kept partitions")] {
+    for (break_it, label) in [(drop_fstab_device, "fstab"), (drop_lts_entry, "kernels"), (drop_lts_image, "kernels"), (drop_cachyos_repository, "repositories"), (wrong_root_uuid, "boot options"), (drop_nvram_entry, "firmware"), (drop_windows_nvram, "windows"),
+        (empty_shadow, "user"), (wrong_home_owner, "user"), (disable_greetd, "services"), (bad_mango, "mango"), (drop_package, "packages"), (move_kept_partition, "kept partitions")] {
         assert_eq!(labels(&verify_after(break_it)), [label]);
     }
 }
@@ -580,7 +588,7 @@ pub fn list_subvolumes(runner: &dyn CommandRunner, node: &str, mount_dir: &Path)
 - [ ] **Paso 1: pruebas que fallan**
 
 ```rust
-#[test] fn the_summary_has_everything() { /* disks as before, plus: es_AR, latam, user and groups, "root recibe la misma contraseña", Mango, "Sin shell", 561 packages and 1,5 GB, services, Windows entry, local clock */ }
+#[test] fn the_summary_has_everything() { /* disks as before, plus: es_AR, latam, user and groups, "root recibe la misma contraseña", Mango, "Sin shell", 377 packages and 1,1 GB, services, Windows entry, local clock */ }
 #[test] fn the_summary_tells_what_happens_to_home() { /* reused folder, mango.bak-…, ~/.cache link */ }
 #[test] fn nothing_is_written_until_the_checks_pass() { /* the phrase starts the checks; an error returns to the summary: "No se tocó ningún disco" */ }
 #[test] fn steps_show_done_current_and_pending() { insta::assert_snapshot!(render(&installing_at(Step::Base), 80, 24)); }
@@ -603,7 +611,7 @@ pub fn list_subvolumes(runner: &dyn CommandRunner, node: &str, mount_dir: &Path)
 
 **Cómo funciona.** `install.sh` crea las imágenes y una copia de `OVMF_VARS.4m.fd`, y corre `tests/install.rs` dentro de `virtme-ng` con `--disable-microvm`, `--network user` y OVMF por `--qemu-opts` (así `efivarfs` es real). Después `boot.py` arranca esas mismas imágenes y variables en QEMU, con `snapshot=on` para que cada arranque parta de lo mismo. Escribe con `send-key` por QMP. Los controles entran como unidad de `systemd` por SMBIOS tipo 11 (`io.systemd.credential.binary:systemd.extra-unit.…`), así el sistema probado no se modifica. La respuesta vuelve por el segundo puerto serie.
 
-Los paquetes se guardan en `~/.cache/octopus-vm`, fuera del repositorio: solo la primera vez se bajan 1,5 GB. Hasta tres máquinas a la vez, de 6 GB cada una. No corre en GitHub.
+Los paquetes se guardan en `~/.cache/octopus-vm`, fuera del repositorio: solo la primera vez se bajan 1,1 GB. Hasta tres máquinas a la vez, de 6 GB cada una. No corre en GitHub.
 
 - [ ] **Paso 1: instalaciones**
 
@@ -612,16 +620,16 @@ Los paquetes se guardan en `~/.cache/octopus-vm`, fuera del repositorio: solo la
 | `this_pc` | Cuatro particiones de Windows con un sustituto de `bootmgfw.efi` en la primera y su entrada en la placa; `/boot` y `/` BTRFS en el mismo disco; `/home` ext4 conservado en otro, con `ana` (1234:1234), una configuración de Mango vieja, `.cache` como enlace roto y otra carpeta `beto`. `cache_on_root` activo. Contraseña `Ñu:1'2 x` |
 | `one_disk` | `/` ext4 sin `/home` aparte, un disco XFS en `/mnt/datos`, entrar sin contraseña |
 
-Cada una exige `Outcome::Installed`, lo conservado igual byte por byte, y en `/home` los mismos archivos con el mismo contenido y dueño, salvo los que el resumen anuncia. `this_pc` además controla que ningún nombre de `etc/passwd` ni de `etc/group` falte en la lista de `check_user`, y que la contraseña no esté en ningún archivo de `/var/log`, `/etc` (salvo su resumen cifrado en `shadow`) ni `/run/octopus`.
+Cada una exige `Outcome::Installed`, lo conservado igual byte por byte, y en `/home` los mismos archivos con el mismo contenido y dueño, salvo los que el resumen anuncia. `this_pc` además controla que ningún nombre de `etc/passwd` ni de `etc/group` falte en la lista de `check_user`, que los paquetes instalados sean exactamente los que resolvió `resolve`, y que la contraseña no esté en ningún archivo de `/var/log`, `/etc` (salvo su resumen cifrado en `shadow`) ni `/run/octopus`.
 
 - [ ] **Paso 2: arranques**
 
 | Arranque | Se exige |
 |---|---|
-| `this_pc`, escribiendo usuario y contraseña | `mango` corre como `ana`, `mango-session.target` activo, ninguna unidad fallida, `linux-cachyos` en uso, `ufw status` activo, `pacman -Syup` resuelve |
+| `this_pc`, escribiendo usuario y contraseña | `mango` corre como `ana`, `mango-session.target` activo, ninguna unidad fallida, `linux-cachyos` en uso, ningún puerto abierto, `pacman -Syup` resuelve, `SUPER+Return` abre `kitty` |
 | `this_pc`, segunda entrada | Arranca `linux-cachyos-lts` |
 | `this_pc`, Windows | Aparece el texto del sustituto |
-| `this_pc`, instantánea | Crea una, reinicia desde el menú, el sistema llega a la entrada |
+| `this_pc`, después de reinstalar los kernels y Limine con `pacman` | Arranca igual, con los archivos de `/boot` renovados |
 | `this_pc` sin el disco de `/home` | Consola de emergencia en menos de 30 segundos; acepta la contraseña |
 | `one_disk` sin el disco adicional | Mango abierto sin escribir nada; al salir, pide contraseña |
 
@@ -636,7 +644,7 @@ Cada una exige `Outcome::Installed`, lo conservado igual byte por byte, y en `/h
 | `SIGHUP` durante `Partitions` | La tabla queda completa y la copia existe |
 
 - [ ] **Paso 4:** `just vm-install`. Esperado: 2 instalaciones, 6 arranques y 5 fallas pasan. Anotar cuánto tarda.
-- [ ] **Paso 5: comprobar que las pruebas ven los errores.** Uno por vez y deshaciéndolo: sacar `limine-update`; no escribir `pacman.conf`; montar `/home` sin `x-systemd.device-timeout`; formatear una partición conservada. Cada uno tiene que hacer fallar al menos una prueba.
+- [ ] **Paso 5: comprobar que las pruebas ven los errores.** Uno por vez y deshaciéndolo: sacar `rootflags` del menú; no escribir `pacman.conf`; agregar `fish` a la lista; montar `/home` sin `x-systemd.device-timeout`; formatear una partición conservada. Cada uno tiene que hacer fallar al menos una prueba.
 - [ ] **Paso 6: con el teclado.** El programa real, en `tmux` dentro de la máquina virtual con UEFI, recorriendo las siete pantallas para el caso `this_pc`, y un arranque del resultado. Commit: `test(vm): install, boot and break`.
 
 ---
@@ -651,6 +659,6 @@ Cada una exige `Outcome::Installed`, lo conservado igual byte por byte, y en `/h
 ## Límites de esta etapa
 
 - No escribe en discos reales. Lo que quede pendiente para la PC va a `docs/stage-2-results.md`.
-- Una máquina virtual no prueba la Radeon, el monitor, la placa, el Bluetooth ni un Windows verdadero.
+- Una máquina virtual no prueba la Radeon, el monitor, la placa ni un Windows verdadero.
 - Si se corta la luz mientras se escriben las tablas, la copia se pierde: está en memoria hasta que se monta el disco nuevo, unos segundos después. Los datos conservados no se tocan en ese paso. Por eso la etapa 5 empieza con un respaldo.
 - El comando `curl … | bash` y la versión compilada son la etapa 3. Smooty, la 4.

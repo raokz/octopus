@@ -6,7 +6,7 @@
   _/|/|\|\_
 ```
 
-Instalador de CachyOS en la terminal, con discos y particiones totalmente a mano. Se elige el compositor (Mango) y la shell (Smooty), y al reiniciar el sistema ya está listo.
+Instalador en la terminal de un Arch mínimo con los repositorios de CachyOS, con discos y particiones totalmente a mano. Se elige el compositor (Mango) y la shell (Smooty), y al reiniciar el sistema ya está listo.
 
 **Estado: en diseño. Todavía no hay nada para ejecutar.**
 

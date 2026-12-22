@@ -1,6 +1,6 @@
 # Octopus: diseño del instalador
 
-Fecha: 22 de diciembre de 2026. Estado: **aprobado por el usuario el 22/12/2026**. El mismo día pidió cambiar la ISO propia por un comando de una línea; ese cambio está incorporado y aprobado (sección 8, "Cómo se abre").
+Fecha: 22 de diciembre de 2026. Estado: **aprobado por el usuario el 22/12/2026**. El mismo día pidió cambiar la ISO propia por un comando de una línea; ese cambio está incorporado y aprobado (sección 8, "Cómo se abre"). También el 22/12/2026, al revisar el plan de la etapa 2, pidió una instalación mínima: Arch más los repositorios de CachyOS, sin sus agregados ni instantáneas (sección 6).
 
 Proyecto aparte de la shell (`2026-12-22-smooty-shell-design.md`). Repositorio propio: `octopus`. Programa: `octopus`.
 
@@ -14,7 +14,7 @@ Marcas:
 
 ## 1. Intención
 
-Un instalador de terminal que se abre con un solo comando desde la ISO oficial de CachyOS. Se eligen los discos y las particiones a mano, después el compositor y la shell, y el instalador arma un CachyOS completo. Al reiniciar, la PC entra a Smooty.
+Un instalador de terminal que se abre con un solo comando desde la ISO oficial de CachyOS. Se eligen los discos y las particiones a mano, después el compositor y la shell, y el instalador arma un Arch mínimo con los repositorios de CachyOS. Al reiniciar, la PC entra a Smooty.
 
 ### Lo pedido [Usuario]
 
@@ -25,6 +25,7 @@ Un instalador de terminal que se abre con un solo comando desde la ISO oficial d
 5. Al salir de la ISO y reiniciar, el sistema arranca con Smooty sobre CachyOS.
 6. Es solo para su uso.
 7. Vive en un repositorio de GitHub y se ejecuta con `curl -fsSL … | bash`.
+8. Instalación mínima: Arch más los [repositorios optimizados de CachyOS](https://wiki.cachyos.org/es/features/optimized_repos/). Nada de más de lo que trae la distribución, como `fish` o `zsh`.
 
 ### Sería un fracaso si
 
@@ -145,7 +146,7 @@ Es el caso del HDD, así que tiene reglas propias:
 
 ### BTRFS
 
-Con `/` en BTRFS se usan los subvolúmenes de CachyOS: `@`, `@root`, `@srv`, `@cache`, `@tmp`, `@log`, y `@home` solo si `/home` no tiene partición propia. Opciones: `compress=zstd`, `noatime`. Se activan las instantáneas automáticas de CachyOS (`cachyos-snapper-support`), que aparecen en el menú de arranque mediante `limine-snapper-sync`.
+Con `/` en BTRFS se usan los subvolúmenes de CachyOS: `@`, `@root`, `@srv`, `@cache`, `@tmp`, `@log`, y `@home` solo si `/home` no tiene partición propia. Opciones: `compress=zstd`, `noatime`. No se instalan herramientas de instantáneas **[Usuario]**; los subvolúmenes quedan listos por si se quieren agregar después.
 
 Un BTRFS existente se conserva montando su raíz o el subvolumen que se elija de una lista. No se puede usar como `/` sin formatear.
 
@@ -171,20 +172,20 @@ target = ".config/mango/config.conf"
 
 Una shell agrega `compositors = ["mango"]`, sus servicios de usuario y las líneas que suma a la configuración del compositor. Un archivo mal escrito impide sacar una versión nueva, no se descubre instalando.
 
-### Contenido [Propuesta]
+### Contenido [Usuario: mínimo]
 
 | Grupo | Paquetes principales |
 |---|---|
-| Base | `base`, `base-devel`, `linux-firmware`, `amd-ucode`, `cachyos-settings`, `cachyos-hooks`, llaves y listas de servidores de CachyOS, `networkmanager`, `sudo`, `btrfs-progs`, `dosfstools`, `e2fsprogs`, `ufw`, `power-profiles-daemon`, `git`, `nano`; `xfsprogs`, `exfatprogs` o `ntfs-3g` si se usa ese formato |
+| Base | `base`, `linux-firmware`, `amd-ucode`, `networkmanager`, `sudo`, `dosfstools`, `nano`, y las herramientas de cada formato que se use: `btrfs-progs`, `e2fsprogs`, `xfsprogs`, `exfatprogs`, `ntfs-3g` |
+| Repositorios | Llaves y listas de servidores de CachyOS |
 | Kernel | `linux-cachyos` y `linux-cachyos-lts`, para tener uno de repuesto en el menú de arranque |
-| Arranque | `limine`, `limine-mkinitcpio-hook`, `efibootmgr`; con BTRFS, `cachyos-snapper-support` y `limine-snapper-sync` |
-| Video | `mesa`, `vulkan-radeon` y sus versiones de 32 bits |
-| Audio y Bluetooth | `pipewire`, `pipewire-pulse`, `pipewire-alsa`, `wireplumber`, `bluez`, `bluez-utils` |
-| Escritorio | Mango, portales, `polkit-gnome`, `greetd`, `greetd-tuigreet`, letras Noto y JetBrains Mono Nerd |
-| Apps mínimas | `kitty`, `firefox`, `thunar` |
+| Arranque | `limine`, `efibootmgr` |
+| Video | `mesa`, `vulkan-radeon` |
+| Audio | `pipewire`, `pipewire-pulse`, `wireplumber` |
+| Escritorio | Mango, portales, `polkit-gnome`, `greetd`, `greetd-tuigreet`, letras Noto y JetBrains Mono Nerd, `kitty`, `fuzzel` |
 | Shell | `smooty`, o nada |
 
-Repositorios: el instalador detecta la CPU y activa los de CachyOS que corresponden; en esta PC, los `znver4`, que cubren Zen 4 y 5. Servicios activos: NetworkManager, Bluetooth, cortafuegos `ufw` (con `ENABLED=yes`, porque activar el servicio solo no filtra nada), hora automática, `fstrim.timer`, `power-profiles-daemon` y `greetd`. SSH queda apagado, a diferencia de CachyOS.
+Repositorios: el instalador detecta la CPU y activa los de CachyOS que corresponden; en esta PC, los `znver4`, que cubren Zen 4 y 5. Servicios activos: NetworkManager, hora automática, `fstrim.timer` y `greetd`. No se instalan los ajustes de CachyOS, ni otra consola además de `bash`, ni SSH, cortafuegos, Bluetooth, navegador o administrador de archivos. Lo que necesite Smooty lo trae su paquete.
 
 El usuario administra con `sudo` y su contraseña. `root` recibe la misma contraseña: si estuviera bloqueada y un disco fallara al arrancar, la consola de emergencia no dejaría entrar a arreglarlo.
 
@@ -228,10 +229,10 @@ El resumen lista cada disco por modelo y número de serie, y cada partición con
 |---|---|---|
 | 1. Particiones | `sfdisk`, un disco por vez. Las particiones que se conservan mantienen número, inicio, tamaño e identificador | Se detiene. Muestra qué disco se llegó a modificar y ofrece restaurar su tabla |
 | 2. Formato y montaje | `mkfs`, subvolúmenes y montaje en `/mnt` | Reintentar |
-| 3. Sistema base | Escribe antes las opciones de arranque (`root=UUID=…` y, con BTRFS, `rootflags=subvol=/@`), para que nada tome las de la ISO. Después, `pacstrap` con los repositorios de CachyOS | Reintentar; no baja de nuevo lo que ya tiene |
+| 3. Sistema base | `pacstrap` con los repositorios de Arch y de CachyOS. Antes escribe el teclado y el idioma de la consola | Reintentar; no baja de nuevo lo que ya tiene |
 | 4. Configuración | `fstab` por UUID, idioma, teclado, hora, nombre del equipo, servicios | Reintentar |
 | 5. Usuario | Cuenta, grupos, contraseña, carpeta personal. En una carpeta existente, `useradd -M` y copia solo de lo que falta | Reintentar |
-| 6. Arranque | Limine en su propia partición, imágenes de arranque regeneradas y entrada en la placa. Si detecta Windows, lo suma al menú | Reintentar |
+| 6. Arranque | Limine en su propia partición, un menú fijo con los dos kernels (`root=UUID=…` y, con BTRFS, `rootflags=subvol=/@`) y entrada en la placa. Si detecta Windows, lo suma al menú | Reintentar |
 | 7. Compositor | Mango y su configuración | Reintentar |
 | 8. Shell | Smooty y sus servicios | Reintentar, o terminar sin shell |
 | 9. Comprobación | Lista de abajo | Muestra qué no pasó |
@@ -248,7 +249,7 @@ Antes de decir "listo", comprueba en el sistema recién instalado:
 - los dos kernels y sus imágenes de arranque están en `/boot` y en el menú de Limine, y sus opciones apuntan al identificador y subvolumen correctos;
 - la placa tiene la entrada de arranque nueva y conserva la de Windows;
 - el usuario existe, tiene contraseña y es dueño de su carpeta;
-- los servicios están activados y el cortafuegos, encendido;
+- los servicios están activados y los repositorios de CachyOS, configurados;
 - la configuración de Mango pasa `mango -c <archivo> -p`;
 - los paquetes elegidos están instalados;
 - las particiones conservadas tienen el mismo inicio, tamaño e identificador que antes.
@@ -325,7 +326,7 @@ Límite conocido: una máquina virtual no prueba la Radeon, el monitor a 144 Hz 
 | Etapa | Qué queda al terminar | Necesita |
 |---|---|---|
 | 1. Discos | La pantalla de discos completa, aplicando cambios en discos virtuales | Un Linux donde programar |
-| 2. Instalación | Instala CachyOS con Mango en una máquina virtual y arranca | Etapa 1 |
+| 2. Instalación | Instala Arch con los repositorios de CachyOS y Mango en una máquina virtual, y arranca | Etapa 1 |
 | 3. Comando | El comando abre Octopus desde la ISO oficial, con versiones compiladas por GitHub | Etapa 2 |
 | 4. Smooty | Smooty se baja, se instala y está activa en el primer arranque | Fase 3 de la shell, que trae el bloqueo de pantalla |
 | 5. PC real | Instalación en esta PC, con respaldo previo | Etapas 1 a 4 |
@@ -348,7 +349,7 @@ Cada etapa tiene su propio plan.
 ## 12. Queda por verificar
 
 - Etapa 1: que `sfdisk` conserve los identificadores al agregar particiones.
-- Etapa 2: nombres exactos de los paquetes de 32 bits y de la letra Nerd; pasos que `cachyos-snapper-support` necesita dentro de `chroot`; que Limine arranque Windows desde su menú.
+- Etapa 2: que Limine arranque Windows desde su menú. Funciona con un programa sustituto en una máquina virtual; falta con Windows.
 - Etapa 3: que el comando funcione tal cual en la ISO oficial, arrancada desde Ventoy.
 - Etapa 4: que `mango-session.target` arranque los servicios de Smooty.
 
