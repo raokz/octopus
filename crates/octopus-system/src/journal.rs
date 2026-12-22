@@ -89,6 +89,12 @@ impl Journal {
         Ok(())
     }
 
+    /// The tables are again as they were: nothing is left to tell.
+    pub fn restored(&mut self) {
+        self.line("the tables were restored");
+        self.update(|saved| saved.touched.clear());
+    }
+
     fn begin(&mut self, plan: &InstallPlan, from: Step) {
         self.line(&format!("Octopus {}", env!("CARGO_PKG_VERSION")));
         if let Ok(text) = serde_json::to_string_pretty(plan) {
@@ -225,7 +231,7 @@ pub fn install(
         lock(&journal).reach(step);
         if stop.load(Ordering::Relaxed) {
             lock(&journal).line("asked to stop");
-            let closed = unmount(ctx);
+            let closed = unmount(ctx.runner, ctx.target);
             if let Err(error) = closed {
                 lock(&journal).line(&format!("still mounted: {error}"));
             }
@@ -258,7 +264,7 @@ fn close(ctx: &Context, journal: &Mutex<&mut Journal>) -> Option<Failed> {
     let copied = held.copy_to(ctx.target);
     drop(held);
     let closed = ctx.runner.check(&Cmd::new("sync", &[]));
-    let closed = closed.and_then(|_| unmount(ctx));
+    let closed = closed.and_then(|_| unmount(ctx.runner, ctx.target));
     let detail = match (closed, copied) {
         (Err(error), _) => error.to_string(),
         (_, Err(error)) => error.to_string(),

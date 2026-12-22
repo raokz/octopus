@@ -314,7 +314,7 @@ impl Programs {
             ["cp", ..] => good(""),
             ["mango", _, path, _] => match fs::read_to_string(at(path)) {
                 Ok(text) if text.starts_with("# Octopus") => good(""),
-                _ => bad("bad config"),
+                _ => bad("\u{1b}[1m\u{1b}[31m[ERROR]:\u{1b}[0m bad config"),
             },
             other => panic!("no answer as user for {other:?}"),
         }
@@ -569,11 +569,9 @@ fn an_existing_folder_keeps_its_owner() {
     assert!(lines[1].starts_with(&format!(
         "T useradd --no-create-home --uid {uid} --gid 1234 "
     )));
-    assert!(
-        !lines
-            .iter()
-            .any(|l| l.contains("chown") || l.contains("/etc/skel"))
-    );
+    assert!(!lines.iter().any(|l| l.contains("chown")));
+    let copy = "-u ana T cp --recursive --update=none /etc/skel/. /home/ana";
+    assert_eq!(lines[2], copy);
 }
 #[test]
 fn the_folder_of_someone_else_is_not_taken() {
@@ -928,4 +926,11 @@ fn the_owner_check_looks_at_the_folder() {
     // as if everything was made for someone else
     world.plan.user.fresh_id += 1;
     assert_eq!(world.labels(), ["user"]);
+}
+#[test]
+fn what_mango_says_has_no_colors() {
+    let world = World::before(Step::Check);
+    world.write(CONFIG, "bad");
+    let failed = world.run(&world.runner(), Step::Check).unwrap();
+    assert_eq!(failed[0].detail, "[ERROR]: bad config");
 }

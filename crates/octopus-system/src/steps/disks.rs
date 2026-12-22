@@ -34,7 +34,7 @@ pub fn partitions(ctx: &Context, ops: &[Operation], tell: Tell) -> Result<(), St
 /// Doing it again formats again, so it is only offered while nothing else was
 /// done.
 pub fn mount(ctx: &Context, ops: &[Operation], tell: Tell) -> Result<(), StepError> {
-    unmount(ctx)?;
+    unmount(ctx.runner, ctx.target)?;
     let mut progress = |p| tell(Event::Disk(p));
     format_disks(ctx.runner, &ctx.plan.draft, ops, &mut progress)?;
 
@@ -91,7 +91,7 @@ fn create_subvolumes(ctx: &Context, mounts: &[Mount]) -> Result<(), StepError> {
         let args = ["subvolume", "create", &path.to_string_lossy()];
         ctx.runner.check(&Cmd::new("btrfs", &args))?;
     }
-    unmount(ctx)?;
+    unmount(ctx.runner, ctx.target)?;
     Ok(())
 }
 

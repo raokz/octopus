@@ -153,7 +153,7 @@ pub fn pacman_conf(packaged: &str, cpu: CpuLevel) -> Option<String> {
 /// For `pacstrap`: it does not depend on what the live system has.
 pub fn live_pacman_conf(cpu: CpuLevel) -> String {
     let mut text = format!(
-        "[options]\n{}\nSigLevel = Required DatabaseOptional\nParallelDownloads = 10\n",
+        "[options]\n{}\nSigLevel = Required DatabaseOptional\nParallelDownloads = 10\nCheckSpace\n",
         architecture(cpu)
     );
     for (name, folder) in cachyos_repositories(cpu) {
@@ -232,8 +232,11 @@ pub fn greetd(session_command: &str, autologin: Option<&str>) -> String {
 
 /// Completes a file from `components/`.
 pub fn fill(template: &str, keyboard: &Keyboard) -> String {
-    template
-        .replace("@LAYOUT@", &keyboard.layout)
+    // a setting without a value is an error for Mango
+    let empty = |line: &str| keyboard.variant.is_empty() && line.contains("@VARIANT@");
+    let lines = template.split_inclusive('\n').filter(|line| !empty(line));
+    let text: String = lines.collect();
+    text.replace("@LAYOUT@", &keyboard.layout)
         .replace("@VARIANT@", &keyboard.variant)
 }
 
@@ -341,6 +344,8 @@ Include = /etc/pacman.d/mirrorlist
             let (options, repositories) = text.split_once("\n\n").unwrap();
             assert!(options.contains("SigLevel = Required DatabaseOptional"));
             assert!(options.contains("ParallelDownloads = 10"));
+            // says how much is missing before it unpacks anything
+            assert!(options.contains("CheckSpace"));
             let repositories: Vec<_> = repositories.split("\n\n").collect();
             assert_eq!(repositories.len(), count);
             for repository in repositories {
@@ -387,7 +392,11 @@ Include = /etc/pacman.d/mirrorlist
         let catalog = Catalog::embedded().unwrap();
         let template = catalog.file("mango/config.conf").unwrap();
         let text = fill(template, &keyboards()[0]);
-        assert!(text.contains("\nxkb_rules_layout=latam\nxkb_rules_variant=\n"));
-        assert!(!fill(template, &keyboards()[3]).contains('@'));
+        // Mango refuses a line without a value, and words it does not know
+        assert!(text.contains("\nxkb_rules_layout=latam\n"));
+        assert!(!text.contains("xkb_rules_variant"));
+        assert!(text.contains("\nexec_once=/usr/lib/polkit-gnome/"));
+        let text = fill(template, &keyboards()[3]);
+        assert!(text.contains("\nxkb_rules_variant=intl\n") && !text.contains('@'));
     }
 }

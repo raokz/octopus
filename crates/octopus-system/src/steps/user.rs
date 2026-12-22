@@ -57,11 +57,15 @@ pub fn user(ctx: &Context, tell: Tell) -> Result<(), StepError> {
             ctx.stream(&ctx.chroot(&[numbers.as_slice(), &rest].concat()), tell)?;
         }
     }
-    if user.reuse.is_none() && found.is_some() {
+    if found.is_some() {
         // `useradd` leaves a folder that was already there as it is
-        give_to_user(ctx, &home, 0o700)?;
+        if user.reuse.is_none() {
+            give_to_user(ctx, &home, 0o700)?;
+        }
+        // Only what is missing. A link that leads nowhere makes it fail, and
+        // that is how the user had it.
         let copy = ["cp", "--recursive", "--update=none", "/etc/skel/.", &home];
-        ctx.runner.check(&ctx.as_user(&copy))?;
+        ctx.runner.run(&ctx.as_user(&copy))?;
     }
 
     let secret = ctx.password.expose();

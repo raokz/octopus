@@ -211,7 +211,16 @@ fn mango(ctx: &Context) -> Finding {
     let test = ctx.as_user(&["mango", "-c", &path, "-p"]);
     let output = ctx.runner.run(&test)?;
     let said = format!("{} {}", output.stdout.trim(), output.stderr.trim());
-    wrong(output.status != 0, said.trim())
+    wrong(output.status != 0, without_colors(said.trim()))
+}
+
+fn without_colors(text: &str) -> String {
+    let mut pieces = text.split("\u{1b}[");
+    let mut plain = pieces.next().unwrap_or_default().to_string();
+    for piece in pieces {
+        plain += piece.split_once('m').map_or(piece, |(_, rest)| rest);
+    }
+    plain
 }
 
 fn kept_partitions(ctx: &Context) -> Finding {

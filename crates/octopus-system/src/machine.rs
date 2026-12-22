@@ -3,7 +3,9 @@
 use std::fs;
 use std::path::Path;
 
-use octopus_core::plan::CpuLevel;
+use octopus_core::plan::{CpuLevel, SystemChoices, keyboards};
+
+use crate::runner::{Cmd, CommandRunner};
 
 const V3: [&str; 7] = ["avx2", "bmi1", "bmi2", "fma", "f16c", "movbe", "abm"];
 const V4: [&str; 5] = ["avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl"];
@@ -41,6 +43,33 @@ pub fn read_machine(root: &Path) -> Machine {
     }
 }
 
+/// Never empty: without the list, only the usual one can be chosen.
+pub fn timezones(runner: &dyn CommandRunner) -> Vec<String> {
+    let list = Cmd::new("timedatectl", &["list-timezones"]);
+    let output = runner.check(&list).map_or(String::new(), |o| o.stdout);
+    let zones: Vec<String> = output.lines().map(|zone| zone.trim().into()).collect();
+    let zones: Vec<String> = zones.into_iter().filter(|z| !z.is_empty()).collect();
+    if zones.is_empty() {
+        return vec![SystemChoices::default().timezone];
+    }
+    zones
+}
+
+/// The layout this is being typed with, or None if nobody knows.
+pub fn live_keyboard(runner: &dyn CommandRunner) -> Option<String> {
+    let status = runner.check(&Cmd::new("localectl", &["status"])).ok()?;
+    let known = |name: &str| {
+        let value = value(&status.stdout, name);
+        Some(value.to_string()).filter(|v| !v.is_empty() && !v.starts_with('('))
+    };
+    let console = known("VC Keymap").map(|console| {
+        let mut all = keyboards().into_iter();
+        let same = all.find(|keyboard| keyboard.console == console);
+        same.map_or(console, |keyboard| keyboard.layout)
+    });
+    console.or_else(|| known("X11 Layout"))
+}
+
 fn value<'a>(text: &'a str, name: &str) -> &'a str {
     let mut pairs = text.lines().filter_map(|line| line.split_once(':'));
     let found = pairs.find(|(key, _)| key.trim() == name);
@@ -74,6 +103,7 @@ fn has_amd_card(devices: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runner::fake::FakeRunner;
 
     const FULL_V4: &str = "avx512f avx512bw avx512cd avx512dq avx512vl";
     const FULL_V3: &str = "lm avx2 bmi1 bmi2 fma f16c movbe abm";
@@ -133,5 +163,27 @@ mod tests {
     fn an_empty_computer_is_not_a_crash() {
         let machine = read_machine(Path::new("/does-not-exist"));
         assert_eq!((machine.cpu, machine.x86_64), (CpuLevel::Base, false));
+    }
+    #[test]
+    fn the_live_keyboard_is_read_when_it_is_known() {
+        let ask = |status: i32, text: &str| {
+            let runner = FakeRunner::default().on("localectl status", status, text, "");
+            live_keyboard(&runner)
+        };
+        let latin = "System Locale: LANG=C.UTF-8\n    VC Keymap: la-latin1\n   X11 Layout: us\n";
+        assert_eq!(ask(0, latin).as_deref(), Some("latam"));
+        assert_eq!(ask(0, "VC Keymap: dvorak\n").as_deref(), Some("dvorak"));
+        let unset = "VC Keymap: (unset)\nX11 Layout: us\n";
+        assert_eq!(ask(0, unset).as_deref(), Some("us"));
+        assert_eq!(ask(0, "VC Keymap: (unset)\nX11 Layout: (unset)\n"), None);
+        assert_eq!(ask(1, ""), None);
+    }
+    #[test]
+    fn there_is_always_a_time_zone() {
+        let runner = FakeRunner::default().on("timedatectl list-timezones", 1, "", "no bus");
+        assert_eq!(timezones(&runner), ["America/Argentina/Buenos_Aires"]);
+        let text = "Africa/Abidjan\nUTC\n";
+        let runner = FakeRunner::default().on("timedatectl list-timezones", 0, text, "");
+        assert_eq!(timezones(&runner), ["Africa/Abidjan", "UTC"]);
     }
 }

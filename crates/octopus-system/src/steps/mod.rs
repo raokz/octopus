@@ -106,7 +106,7 @@ pub fn run_step(ctx: &Context, step: Step, tell: Tell) -> Result<Vec<Failed>, St
     let ops = operations(&ctx.plan.draft);
     guard(ctx.runner, &ops)?;
     tell(Event::Started(step));
-    if step > Step::Mount && !is_mounted(ctx)? {
+    if step > Step::Mount && !is_mounted(ctx.runner, ctx.target)? {
         // everything would go to the memory of the live system
         let target = ctx.target.display();
         return Err(StepError::Unexpected(format!("{target} is not mounted")));
@@ -131,19 +131,18 @@ pub fn run_step(ctx: &Context, step: Step, tell: Tell) -> Result<Vec<Failed>, St
     Ok(failed)
 }
 
-pub fn unmount(ctx: &Context) -> Result<(), RunError> {
-    if is_mounted(ctx)? {
-        let target = ctx.target.to_string_lossy();
-        let umount = Cmd::new("umount", &["--recursive", &target]);
-        ctx.runner.check(&umount)?;
+pub fn unmount(runner: &dyn CommandRunner, target: &Path) -> Result<(), RunError> {
+    if is_mounted(runner, target)? {
+        let target = target.to_string_lossy();
+        runner.check(&Cmd::new("umount", &["--recursive", &target]))?;
     }
     Ok(())
 }
 
-fn is_mounted(ctx: &Context) -> Result<bool, RunError> {
-    let target = ctx.target.to_string_lossy();
+fn is_mounted(runner: &dyn CommandRunner, target: &Path) -> Result<bool, RunError> {
+    let target = target.to_string_lossy();
     let findmnt = Cmd::new("findmnt", &["--noheadings", "--mountpoint", &target]);
-    Ok(ctx.runner.run(&findmnt)?.status == 0)
+    Ok(runner.run(&findmnt)?.status == 0)
 }
 
 impl Context<'_> {

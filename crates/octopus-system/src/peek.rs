@@ -4,10 +4,12 @@
 //! is made read-only first and the filesystem is told not to try.
 
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use octopus_core::disk::{Disk, FsKind, LockReason, Partition};
 use octopus_core::ops::partition_node;
+use octopus_core::plan::Owner;
 use thiserror::Error;
 
 use crate::runner::{Cmd, CommandRunner, RunError};
@@ -47,7 +49,71 @@ pub fn peek(
     fs: &FsKind,
     mount_dir: &Path,
 ) -> Result<PeekResult, PeekError> {
-    let mount = mount_command(node, fs, mount_dir).ok_or(PeekError::Unsupported)?;
+    open(runner, node, fs, None, mount_dir, |dir| look(runner, dir))
+}
+
+/// Someone's folder in a /home that already exists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HomeFolder {
+    pub name: String,
+    pub owner: Owner,
+}
+
+pub fn read_homes(
+    runner: &dyn CommandRunner,
+    node: &str,
+    fs: &FsKind,
+    subvol: Option<&str>,
+    mount_dir: &Path,
+) -> Result<Vec<HomeFolder>, PeekError> {
+    // the way it will be mounted
+    let subvol = (*fs == FsKind::Btrfs).then(|| subvol.unwrap_or_default());
+    open(runner, node, fs, subvol, mount_dir, homes)
+}
+
+fn homes(dir: &Path) -> Result<Vec<HomeFolder>, PeekError> {
+    let failed = |e: std::io::Error| PeekError::Mount(e.to_string());
+    let mut homes = Vec::new();
+    for entry in fs::read_dir(dir).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        let found = fs::symlink_metadata(entry.path()).map_err(failed)?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name != "lost+found" {
+            let owner = Owner {
+                uid: found.uid(),
+                gid: found.gid(),
+            };
+            homes.push(HomeFolder { name, owner });
+        }
+    }
+    homes.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(homes)
+}
+
+pub fn list_subvolumes(
+    runner: &dyn CommandRunner,
+    node: &str,
+    mount_dir: &Path,
+) -> Result<Vec<String>, PeekError> {
+    open(runner, node, &FsKind::Btrfs, Some(""), mount_dir, |dir| {
+        let list = Cmd::new("btrfs", &["subvolume", "list", &dir.to_string_lossy()]);
+        let output = runner.check(&list);
+        let output = output.map_err(|e| PeekError::Mount(e.to_string()))?;
+        let lines = output.stdout.lines();
+        let paths = lines.filter_map(|line| Some(line.split_once(" path ")?.1.to_string()));
+        Ok(paths.collect())
+    })
+}
+
+fn open<T>(
+    runner: &dyn CommandRunner,
+    node: &str,
+    fs: &FsKind,
+    subvol: Option<&str>,
+    mount_dir: &Path,
+    look: impl FnOnce(&Path) -> Result<T, PeekError>,
+) -> Result<T, PeekError> {
+    let mount = mount_command(node, fs, subvol, mount_dir).ok_or(PeekError::Unsupported)?;
     let failed = |e: &dyn std::fmt::Display| PeekError::Mount(e.to_string());
 
     let findmnt = Cmd::new("findmnt", &["--noheadings", "--source", node]);
@@ -73,7 +139,7 @@ pub fn peek(
     }
     let result = runner.check(&mount).map_err(|e| failed(&e)).and_then(|_| {
         guard.mounted = true;
-        look(runner, mount_dir)
+        look(mount_dir)
     });
     guard.release().map_err(PeekError::StillReadOnly)?;
     result
@@ -118,7 +184,7 @@ impl Drop for Guard<'_> {
     }
 }
 
-fn mount_command(node: &str, fs: &FsKind, dir: &Path) -> Option<Cmd> {
+fn mount_command(node: &str, fs: &FsKind, subvol: Option<&str>, dir: &Path) -> Option<Cmd> {
     let (kind, extra) = match fs {
         FsKind::Ext4 => ("ext4", ",noload"),
         FsKind::Xfs => ("xfs", ",norecovery"),
@@ -128,7 +194,10 @@ fn mount_command(node: &str, fs: &FsKind, dir: &Path) -> Option<Cmd> {
         FsKind::Ntfs => ("ntfs3", ""),
         FsKind::Swap | FsKind::Other(_) => return None,
     };
-    let options = format!("ro,nosuid,nodev,noexec{extra}");
+    let mut options = format!("ro,nosuid,nodev,noexec{extra}");
+    if let Some(name) = subvol {
+        options += &format!(",subvol=/{name}");
+    }
     let dir = dir.to_string_lossy();
     Some(Cmd::new("mount", &["-t", kind, "-o", &options, node, &dir]))
 }
@@ -242,7 +311,7 @@ mod tests {
         dir: &Path,
         mount_status: i32,
     ) -> FakeRunner {
-        let mount = mount_command(node, fs, dir).unwrap().to_string();
+        let mount = mount_command(node, fs, None, dir).unwrap().to_string();
         runner
             .on(&format!("findmnt --noheadings --source {node}"), 1, "", "")
             .on(&format!("blockdev --getro {node}"), 0, "0\n", "")
@@ -431,5 +500,36 @@ mod tests {
         detect_locks(&runner, &mut disks, dir.path());
         assert_eq!(locks(&disks[0])[0], Some(LockReason::Unreadable));
         assert_eq!(locks(&disks[0])[2], Some(LockReason::Unreadable));
+    }
+
+    #[test]
+    fn home_folders_come_with_their_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["beto", "ana", "lost+found"] {
+            fs::create_dir(dir.path().join(name)).unwrap();
+        }
+        let runner = script(FakeRunner::default(), NODE, &FsKind::Ext4, dir.path(), 0);
+        let homes = read_homes(&runner, NODE, &FsKind::Ext4, None, dir.path()).unwrap();
+        let names: Vec<_> = homes.iter().map(|home| home.name.as_str()).collect();
+        assert_eq!(names, ["ana", "beto"]);
+        assert_eq!(homes[0].owner.uid, fs::metadata(dir.path()).unwrap().uid());
+        assert!(runner.lines().contains(&format!("blockdev --setrw {NODE}")));
+    }
+    #[test]
+    fn subvolumes_are_listed_from_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let mount = mount_command(NODE, &FsKind::Btrfs, Some(""), dir.path()).unwrap();
+        assert!(mount.to_string().contains("rescue=nologreplay,subvol=/ "));
+        let list = "ID 256 gen 8 top level 5 path @home\nID 257 gen 9 top level 5 path a b\n";
+        let runner = script(FakeRunner::default(), NODE, &FsKind::Btrfs, dir.path(), 0)
+            .on(&mount.to_string(), 0, "", "")
+            .on(
+                &format!("btrfs subvolume list {}", dir.path().display()),
+                0,
+                list,
+                "",
+            );
+        let found = list_subvolumes(&runner, NODE, dir.path()).unwrap();
+        assert_eq!(found, ["@home", "a b"]);
     }
 }
