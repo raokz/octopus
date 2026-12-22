@@ -14,3 +14,10 @@ thiserror.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+octopus-core = { path = ".", features = ["fixtures"] }
+insta.workspace = true
+proptest.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
