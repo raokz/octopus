@@ -217,6 +217,7 @@ fn example_contents() -> PeekResult {
         entries: vec!["Documentos/".into(), "Fotos/".into(), "Música/".into()],
         used_bytes: 420 << 30,
         total_bytes: 916 << 30,
+        free_bytes: 450 << 30,
         is_windows: false,
         has_microsoft_boot: false,
     }

@@ -23,6 +23,8 @@ pub struct PeekResult {
     pub entries: Vec<String>,
     pub used_bytes: u64,
     pub total_bytes: u64,
+    /// What a user can still fill.
+    pub free_bytes: u64,
     pub is_windows: bool,
     pub has_microsoft_boot: bool,
 }
@@ -148,7 +150,7 @@ fn look(runner: &dyn CommandRunner, dir: &Path) -> Result<PeekResult, PeekError>
     entries.sort();
 
     let path = dir.to_string_lossy();
-    let df = Cmd::new("df", &["--block-size=1", "--output=used,size", &path]);
+    let df = Cmd::new("df", &["--block-size=1", "--output=used,size,avail", &path]);
     let space = runner
         .check(&df)
         .map_err(|e| PeekError::Mount(e.to_string()))?;
@@ -163,6 +165,7 @@ fn look(runner: &dyn CommandRunner, dir: &Path) -> Result<PeekResult, PeekError>
         entries,
         used_bytes: numbers.next().unwrap_or(0),
         total_bytes: numbers.next().unwrap_or(0),
+        free_bytes: numbers.next().unwrap_or(0),
         is_windows: contains(dir, &["Windows", "System32"]),
         has_microsoft_boot: contains(dir, &["EFI", "Microsoft"]) || contains(dir, &["bootmgr"]),
     })
@@ -246,9 +249,12 @@ mod tests {
             .on(&format!("blockdev --setro {node}"), 0, "", "")
             .on(&mount, mount_status, "", "mount: wrong fs type")
             .on(
-                &format!("df --block-size=1 --output=used,size {}", dir.display()),
+                &format!(
+                    "df --block-size=1 --output=used,size,avail {}",
+                    dir.display()
+                ),
                 0,
-                " Used 1B-blocks\n 1000 5000\n",
+                " Used 1B-blocks Avail\n 1000 5000 3500\n",
                 "",
             )
             .on(&format!("umount {}", dir.display()), 0, "", "")
@@ -270,6 +276,7 @@ mod tests {
             let result = peek(&runner, NODE, &fs, dir.path()).unwrap();
             assert_eq!(result.entries, ["fotos/"]);
             assert_eq!((result.used_bytes, result.total_bytes), (1000, 5000));
+            assert_eq!(result.free_bytes, 3500);
             let calls = runner.lines();
             assert_eq!(calls[1], "blockdev --getro /dev/vdb1");
             assert_eq!(calls[2], "blockdev --setro /dev/vdb1");

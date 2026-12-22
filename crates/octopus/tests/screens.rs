@@ -435,6 +435,7 @@ fn looking_inside_shows_the_folders() {
         entries: vec!["fotos/".into(), "notas.txt".into()],
         used_bytes: 5 << 30,
         total_bytes: 900 << 30,
+        free_bytes: 800 << 30,
         is_windows: false,
         has_microsoft_boot: false,
     })));
