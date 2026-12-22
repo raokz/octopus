@@ -1,0 +1,76 @@
+# What every installation gets: Arch Linux with the CachyOS repositories, and
+# the least a desktop needs. Nothing goes in here without asking the owner.
+
+services = ["NetworkManager", "systemd-timesyncd", "fstrim.timer", "greetd"]
+
+[[groups]]
+name = "base"
+packages = [
+    "base",
+    "linux-firmware",
+    "amd-ucode",
+    "networkmanager",
+    "sudo",
+    "dosfstools",
+    "nano",
+]
+
+# The mirror list of the CPU level is added by the installer.
+[[groups]]
+name = "repositories"
+packages = ["cachyos-keyring", "cachyos-mirrorlist"]
+
+[[groups]]
+name = "kernel"
+packages = ["linux-cachyos", "linux-cachyos-lts"]
+
+[[groups]]
+name = "boot"
+packages = ["limine", "efibootmgr"]
+
+[[groups]]
+name = "video"
+packages = ["mesa", "vulkan-radeon"]
+
+[[groups]]
+name = "audio"
+packages = ["pipewire", "pipewire-pulse", "wireplumber"]
+
+[[groups]]
+name = "desktop"
+packages = [
+    "polkit-gnome",
+    "greetd",
+    "greetd-tuigreet",
+    "noto-fonts",
+    "noto-fonts-emoji",
+    "ttf-jetbrains-mono-nerd",
+    "kitty",
+    "fuzzel",
+]
+
+# Tools for the formats that get mounted.
+[[groups]]
+name = "btrfs"
+when = "btrfs"
+packages = ["btrfs-progs"]
+
+[[groups]]
+name = "ext4"
+when = "ext4"
+packages = ["e2fsprogs"]
+
+[[groups]]
+name = "xfs"
+when = "xfs"
+packages = ["xfsprogs"]
+
+[[groups]]
+name = "exfat"
+when = "exfat"
+packages = ["exfatprogs"]
+
+[[groups]]
+name = "ntfs"
+when = "ntfs"
+packages = ["ntfs-3g"]

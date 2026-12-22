@@ -1,0 +1,9 @@
+id = "smooty"
+kind = "shell"
+name = "Smooty"
+description = "Barra superior con islas"
+# There is no published package yet.
+available = false
+packages = []
+compositors = ["mango"]
+user_services = ["smooty.service", "smooty-guard.service"]

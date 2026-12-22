@@ -1,0 +1,16 @@
+id = "mango"
+kind = "compositor"
+name = "Mango"
+description = "Compositor Wayland liviano"
+packages = [
+    "mangowm",
+    "xorg-xwayland",
+    "xdg-desktop-portal-wlr",
+    "xdg-desktop-portal-gtk",
+]
+session_command = "mango"
+session_target = "mango-session.target"
+
+[[files]]
+source = "mango/config.conf"
+target = ".config/mango/config.conf"
