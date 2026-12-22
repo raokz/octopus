@@ -1,6 +1,8 @@
 //! Example disks for tests and for `--demo`. Serial numbers are made up.
 
 use crate::disk::*;
+use crate::draft::{Draft, NewPart};
+use crate::size::{GIB, SizeSpec};
 
 const SECTORS: u64 = 1_953_525_168;
 const TYPE_RESERVED: &str = "E3C9E316-0B5C-4DB8-817D-F92DF00215AE";
@@ -109,4 +111,29 @@ pub fn mbr_disk() -> Disk {
     part.type_id = "83".into();
     part.uuid = Some("12345678-01".into());
     disk
+}
+
+pub fn new_part(size: SizeSpec, fs: FsKind, mount: Option<&str>) -> NewPart {
+    NewPart {
+        size,
+        fs,
+        mount: mount.map(Into::into),
+        label: None,
+    }
+}
+
+/// The layout this installer was made for: /boot and / after Windows, and the
+/// existing partition of the mechanical disk kept as /home.
+pub fn ready() -> Draft {
+    let mut draft = Draft::from_disks(vec![windows_nvme(), home_hdd()]);
+    let nvme = &mut draft.disks[0];
+    for (size, fs, mount) in [
+        (SizeSpec::Bytes(4 * GIB), FsKind::Vfat, "/boot"),
+        (SizeSpec::Rest, FsKind::Btrfs, "/"),
+    ] {
+        let gap = nvme.free_spaces()[0].clone();
+        nvme.create(&gap, new_part(size, fs, Some(mount))).unwrap();
+    }
+    draft.disks[1].set_mount(1, Some("/home".into())).unwrap();
+    draft
 }
