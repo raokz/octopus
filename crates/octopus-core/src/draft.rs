@@ -355,6 +355,7 @@ impl DiskDraft {
                 label: None,
                 lock: None,
                 in_use: None,
+                read_only: false,
             },
             action: Action::Create,
             fs: Some(new.fs),

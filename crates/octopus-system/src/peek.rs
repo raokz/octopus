@@ -10,7 +10,7 @@ use octopus_core::disk::{Disk, FsKind, LockReason, Partition};
 use octopus_core::ops::partition_node;
 use thiserror::Error;
 
-use crate::runner::{Cmd, CommandRunner};
+use crate::runner::{Cmd, CommandRunner, RunError};
 
 const MAX_ENTRIES: usize = 200;
 const TYPES_RESERVED: [&str; 1] = ["E3C9E316-0B5C-4DB8-817D-F92DF00215AE"];
@@ -75,6 +75,12 @@ pub fn peek(
     });
     guard.release().map_err(PeekError::StillReadOnly)?;
     result
+}
+
+/// Unmounts what the file manager of the live system opened. Never by force:
+/// if a program is using it, that is for the user to close.
+pub fn release(runner: &dyn CommandRunner, node: &str) -> Result<(), RunError> {
+    runner.check(&Cmd::new("umount", &[node])).map(drop)
 }
 
 /// Unmounts and unlocks, also if reading panics.

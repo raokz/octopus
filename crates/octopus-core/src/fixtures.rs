@@ -22,6 +22,7 @@ fn partition(number: u32, start: u64, size: u64, type_id: &str) -> Partition {
         label: None,
         lock: None,
         in_use: None,
+        read_only: false,
     }
 }
 

@@ -1,14 +1,12 @@
-use std::path::PathBuf;
-
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use octopus::app::{App, Effect, Msg, Screen};
 use octopus::screens::draw;
 use octopus_core::disk::{Content, FsKind, Health, TableKind};
 use octopus_core::draft::{Action, Draft};
 use octopus_core::fixtures::{home_hdd, ready, windows_nvme};
-use octopus_system::apply::{Applied, ApplyError, Progress};
-use octopus_system::peek::PeekResult;
-use octopus_system::probe::Probe;
+use octopus_system::apply::{Applied, ApplyError, Backup, Progress};
+use octopus_system::peek::{PeekError, PeekResult};
+use octopus_system::probe::{Probe, Unreadable};
 use octopus_system::runner::RunError;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -20,6 +18,7 @@ fn app() -> App {
     App::new(Probe {
         disks,
         hidden_boot_disk: None,
+        unreadable: vec![],
     })
 }
 fn buffer(app: &App, width: u16, height: u16) -> Buffer {
@@ -262,14 +261,19 @@ fn failed(error: ApplyError, backups: &[&str]) -> App {
     let mut a = at_summary(ready());
     keys(&mut a, "INSTALAR<Enter>");
     for path in backups {
-        let file = PathBuf::from(format!("/b/{path}"));
-        a.update(Msg::Progress(Progress::BackedUp {
-            path: (*path).into(),
-            file,
-        }));
+        a.update(Msg::Progress(Progress::BackedUp(backup(path))));
     }
     a.update(Msg::Applied(Err(error)));
     a
+}
+fn backup(path: &str) -> Backup {
+    Backup {
+        path: path.into(),
+        dump: format!("/b/{path}").into(),
+        head: "/b/head".into(),
+        tail: "/b/tail".into(),
+        tail_start: 0,
+    }
 }
 fn table_error(path: &str, written: &[&str]) -> ApplyError {
     ApplyError::Table {
@@ -305,10 +309,7 @@ fn restoring_tells_the_truth_about_every_disk() {
     let gone = "/dev/vda no tenía tabla";
     assert!(render(&a, 80, 24).contains(gone));
     keys(&mut a, "r");
-    assert_eq!(
-        a.to_restore(),
-        [("/dev/vdb".to_string(), PathBuf::from("/b//dev/vdb"))]
-    );
+    assert_eq!(a.to_restore(), [backup("/dev/vdb")]);
     let busy = RunError::Io("ocupado".into());
     a.update(Msg::Restored(vec![("/dev/vdb".into(), Err(busy))]));
     let text = render(&a, 80, 24);
@@ -450,6 +451,7 @@ fn rereading_warns_that_edits_are_lost() {
     a.update(Msg::Rescanned(Ok(Probe {
         disks: vec![home_hdd()],
         hidden_boot_disk: None,
+        unreadable: vec![],
     })));
     assert_eq!(a.draft(), &Draft::from_disks(vec![home_hdd()]));
     render(&a, 80, 24); // the old selection must not point outside the new list
@@ -491,6 +493,7 @@ fn disks_show_their_warnings() {
     let a = App::new(Probe {
         disks,
         hidden_boot_disk: None,
+        unreadable: vec![],
     });
     let text = render(&a, 80, 24);
     assert!(
@@ -506,7 +509,83 @@ fn help_and_no_disks() {
     let mut none = App::new(Probe {
         disks: vec![],
         hidden_boot_disk: None,
+        unreadable: vec![],
     });
     assert!(render(&none, 80, 24).contains("No hay discos"));
     keys(&mut none, "<Tab>nedvtLur<Down><End><Enter>"); // nothing to act on, nothing breaks
+}
+
+#[test]
+fn the_summary_survives_a_narrow_window() {
+    let mut a = at_summary(ready());
+    for width in 0..=20 {
+        a.update(Msg::Resize(width, 24));
+        keys(&mut a, "<Down>");
+        render(&a, width.max(1), 24);
+    }
+}
+fn mounted_at(place: &str) -> App {
+    let mut disks = vec![windows_nvme(), home_hdd()];
+    disks[1].table.partitions[0].in_use = Some(place.into());
+    let mut a = App::for_draft(Draft::from_disks(disks));
+    keys(&mut a, "<Down><Tab>");
+    a
+}
+#[test]
+fn a_mounted_partition_can_be_released() {
+    for place in ["/run/media/ana/fotos", "/media/x", "/mnt"] {
+        let mut a = mounted_at(place);
+        assert_eq!(keys(&mut a, "m"), None);
+        assert!(render(&a, 80, 24).contains(place));
+        let release = Effect::Release { disk: 1, number: 1 };
+        assert_eq!(keys(&mut a, "<Enter>"), Some(release));
+        assert_eq!(a.update(Msg::Released(Ok(()))), Some(Effect::Rescan));
+    }
+    let mut a = mounted_at("/run/media/ana/fotos");
+    keys(&mut a, "m<Enter>");
+    let busy = RunError::Io("target is busy".into());
+    assert_eq!(a.update(Msg::Released(Err(busy))), None);
+    assert!(render(&a, 80, 24).contains("target is busy"));
+}
+#[test]
+fn what_the_system_uses_is_not_released() {
+    for place in ["[SWAP]", "/home", "/mnt2", "secreto", "/run/mediateca"] {
+        let mut a = mounted_at(place);
+        assert_eq!(keys(&mut a, "m<Enter>"), None, "{place}");
+    }
+    assert_eq!(keys(&mut app(), "<Down><Tab>m<Enter>"), None);
+}
+#[test]
+fn a_whole_disk_filesystem_can_be_looked_at() {
+    let mut disk = home_hdd();
+    disk.table.kind = TableKind::Missing;
+    disk.table.partitions.clear();
+    let mut empty = disk.clone();
+    empty.path = "/dev/sdc".into();
+    disk.content = Some(Content {
+        fs: FsKind::Ext4,
+        label: None,
+    });
+    let mut a = App::for_draft(Draft::from_disks(vec![disk, empty]));
+    let peek = Effect::Peek { disk: 0, number: 0 };
+    assert_eq!(keys(&mut a, "<Tab>v"), Some(peek));
+    a.update(Msg::Peeked(Err(PeekError::InUse)));
+    assert_eq!(keys(&mut a, "<Tab><Down><Tab>v"), None);
+}
+#[test]
+fn unreadable_disks_are_listed_with_their_reason() {
+    let a = App::new(Probe {
+        disks: vec![windows_nvme()],
+        hidden_boot_disk: None,
+        unreadable: vec![Unreadable {
+            path: "/dev/sdb".into(),
+            reason: "Input/output error".into(),
+        }],
+    });
+    let text = render(&a, 140, 45);
+    assert!(
+        text.contains("/dev/sdb") && text.contains("no se pudo leer"),
+        "{text}"
+    );
+    assert!(text.contains("Input/output error"), "{text}");
 }

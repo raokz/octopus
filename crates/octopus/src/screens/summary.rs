@@ -27,7 +27,8 @@ struct Areas {
 fn areas(app: &App, size: Size) -> Areas {
     let phrase = confirmation_phrase(app.draft()).chars().count();
     // the sentence with the phrase, what is typed and a notice
-    let sentence = (phrase + 30).div_ceil(usize::from(size.width) - 10);
+    let width = usize::from(size.width).saturating_sub(10).max(1);
+    let sentence = (phrase + 30).div_ceil(width).min(10);
     let whole = Rect::new(0, 0, size.width, size.height);
     let [_, list, prompt, keys] = Layout::vertical([
         Constraint::Length(1),

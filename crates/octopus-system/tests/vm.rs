@@ -12,7 +12,7 @@ use octopus_core::draft::{Draft, NewPart};
 use octopus_core::fixtures::new_part;
 use octopus_core::ops::operations;
 use octopus_core::size::{GIB, SizeSpec};
-use octopus_system::apply::{Applied, ApplyError, apply, restore};
+use octopus_system::apply::{Applied, ApplyError, format_disks, restore, write_disks};
 use octopus_system::peek::{detect_locks, peek};
 use octopus_system::probe::probe;
 use octopus_system::runner::RealRunner;
@@ -177,7 +177,12 @@ fn run(draft: &Draft) -> Applied {
 fn try_run(draft: &Draft) -> Result<Applied, ApplyError> {
     let expected: Vec<_> = draft.disks.iter().map(|d| d.disk.clone()).collect();
     let dir = Path::new("/tmp/backups");
-    apply(&RealRunner, &expected, &operations(draft), dir, &mut |_| {})
+    let ops = operations(draft);
+    let done = write_disks(&RealRunner, &expected, &ops, dir, &mut |_| {})?;
+    format_disks(&RealRunner, draft, &ops, &mut |_| {})?;
+    // as after a failure: the same again
+    format_disks(&RealRunner, draft, &ops, &mut |_| {})?;
+    Ok(done)
 }
 
 #[test]
@@ -285,8 +290,7 @@ fn restoring_the_table_brings_everything_back() {
     draft.disks[0].delete(3).unwrap();
     let applied = run(&draft);
     assert!(!Path::new("/dev/vda3").exists());
-    let (path, backup) = &applied.backups[0];
-    restore(&RealRunner, path, backup).unwrap();
+    restore(&RealRunner, &applied.backups[0]).unwrap();
     assert_eq!(
         (hashes(&KEPT), sh("sfdisk", &["--dump", "/dev/vda"])),
         before
@@ -395,5 +399,88 @@ fn formats_only_where_the_kernel_agrees() {
     assert_eq!(
         sh("blockdev", &["--getsize64", "/dev/vdc1"]).trim(),
         "1073741824"
+    );
+}
+
+#[test]
+#[ignore = "runs only inside vm/run.sh"]
+fn restoring_an_mbr_table_leaves_no_gpt() {
+    require_vm();
+    let disk = "/dev/vdc";
+    sh("wipefs", &["--all", "--force", disk]);
+    sh(
+        "dd",
+        &[
+            "if=/dev/zero",
+            "of=/dev/vdc",
+            "bs=1M",
+            "count=1",
+            "conv=fsync",
+            "status=none",
+        ],
+    );
+    table(disk, "label: dos\nsize=1GiB, type=83\n");
+    // made up boot code, which no text copy of the table includes
+    noise(Path::new("/tmp/code"), 1);
+    sh(
+        "dd",
+        &[
+            "if=/tmp/code",
+            "of=/dev/vdc",
+            "bs=446",
+            "count=1",
+            "conv=notrunc,fsync",
+            "status=none",
+        ],
+    );
+    sh("mkfs.ext4", &["-q", "-F", "/dev/vdc1"]);
+    let size: u64 = sh("blockdev", &["--getsize64", disk])
+        .trim()
+        .parse()
+        .unwrap();
+    let ends = || {
+        sh("blockdev", &["--flushbufs", disk]);
+        [0, size - (1 << 20)].map(|start| {
+            let skip = format!("skip={start}");
+            sh(
+                "dd",
+                &[
+                    "if=/dev/vdc",
+                    "of=/tmp/end",
+                    "bs=1M",
+                    "count=1",
+                    "iflag=skip_bytes",
+                    &skip,
+                    "status=none",
+                ],
+            );
+            sh("sha256sum", &["/tmp/end"])
+        })
+    };
+    let before = (ends(), hash("/dev/vdc1"));
+    let mut draft = Draft::from_disks(read_disks());
+    draft.disks[2].replace_table().unwrap();
+    create(
+        &mut draft,
+        2,
+        new_part(SizeSpec::Bytes(2 * GIB), FsKind::Swap, None),
+    );
+    let expected: Vec<_> = draft.disks.iter().map(|d| d.disk.clone()).collect();
+    let dir = Path::new("/tmp/backups");
+    let done = write_disks(
+        &RealRunner,
+        &expected,
+        &operations(&draft),
+        dir,
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_ne!(ends(), before.0);
+    restore(&RealRunner, &done.backups[0]).unwrap();
+    assert_eq!((ends(), hash("/dev/vdc1")), before);
+    let signatures = sh("wipefs", &["--no-act", disk]);
+    assert!(
+        signatures.contains("dos") && !signatures.contains("gpt"),
+        "{signatures}"
     );
 }

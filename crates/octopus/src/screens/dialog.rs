@@ -14,7 +14,7 @@ use crate::form::{FieldKind, Form};
 use crate::text;
 
 const WIDTH: u16 = 68;
-const HELP: [(&str, &str); 12] = [
+const HELP: [(&str, &str); 13] = [
     ("Flechas, hjkl", "moverse; → desde la tabla, seguir"),
     ("Tab", "pasar de los discos a las particiones"),
     ("Enter", "crear en lo libre, editar lo que existe"),
@@ -22,6 +22,7 @@ const HELP: [(&str, &str); 12] = [
     ("e", "editar formato, montaje y etiqueta"),
     ("d", "borrar la partición elegida"),
     ("v", "mirar adentro sin escribir nada"),
+    ("m", "desmontar lo que abrió el explorador de archivos"),
     ("t", "vaciar el disco y empezar una tabla nueva"),
     ("L", "quitar el candado de una partición de Windows"),
     ("u, r", "deshacer, rehacer"),
@@ -130,6 +131,16 @@ fn question_text(app: &App, question: Question) -> (&'static str, String) {
             "Se pierden los cambios que hiciste en esta pantalla. ¿Leer los discos de nuevo?"
                 .into(),
         ),
+        Question::Release { .. } => {
+            let place = app.chosen_use().map_or("", |(_, place)| place);
+            (
+                "Desmontar",
+                format!(
+                    "Está montada en {place}. Después de desmontarla se leen los discos de nuevo y \
+                     se pierden los cambios de esta pantalla. ¿Desmontar?"
+                ),
+            )
+        }
         Question::Quit => ("Salir", "No se escribió nada en los discos. ¿Salir?".into()),
     }
 }

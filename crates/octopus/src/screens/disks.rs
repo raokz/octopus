@@ -80,7 +80,7 @@ pub fn hit(app: &App, size: Size, x: u16, y: u16) -> Option<Hit> {
     if list.contains(mouse) {
         let (lines, skip) = disk_list(app, list);
         let line = usize::from(y - list.y) + skip;
-        return lines.get(line).map(|(disk, _)| Hit::Disk(*disk));
+        return lines.get(line)?.0.map(Hit::Disk);
     }
     let table = rows_area(areas.table);
     if table.contains(mouse) {
@@ -140,7 +140,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
 }
 
 /// Every line with the disk it belongs to, and how many to skip.
-fn disk_list<'a>(app: &App, area: Rect) -> (Vec<(usize, Line<'a>)>, usize) {
+fn disk_list<'a>(app: &App, area: Rect) -> (Vec<(Option<usize>, Line<'a>)>, usize) {
     let width = usize::from(area.width);
     let mut lines = Vec::new();
     let mut last_wanted = 0;
@@ -155,13 +155,16 @@ fn disk_list<'a>(app: &App, area: Rect) -> (Vec<(usize, Line<'a>)>, usize) {
             _ => Style::new(),
         };
         let first = Line::styled(format!("{mark}{model}{}", text::fit(kind, 5)), style);
-        lines.push((index, first));
+        lines.push((Some(index), first));
         let mut second = format_size(disk.id.size_bytes);
         if let Some(serial) = &disk.id.serial {
             second += &format!(" · {}", serial.trim());
         }
         let second = text::fit(&second, width.saturating_sub(2));
-        lines.push((index, Line::styled(format!("  {second}"), app.theme.dim)));
+        lines.push((
+            Some(index),
+            Line::styled(format!("  {second}"), app.theme.dim),
+        ));
         let mut warnings = Vec::new();
         if disk.health == Health::Failing {
             warnings.push(("está fallando", app.theme.lost));
@@ -177,11 +180,16 @@ fn disk_list<'a>(app: &App, area: Rect) -> (Vec<(usize, Line<'a>)>, usize) {
             let spans = warnings
                 .into_iter()
                 .map(|(word, style)| Span::styled(format!(" {word}"), style));
-            lines.push((index, Line::from_iter(spans)));
+            lines.push((Some(index), Line::from_iter(spans)));
         }
         if selected {
             last_wanted = lines.len() - 1;
         }
+    }
+    for disk in app.unreadable() {
+        let text = format!("  {}: no se pudo leer: {}", disk.path, disk.reason);
+        let pieces = text::wrap(&text, width, 2).into_iter();
+        lines.extend(pieces.map(|piece| (None, Line::styled(piece, app.theme.dim))));
     }
     let skip = offset(last_wanted, area.height);
     (lines, skip)

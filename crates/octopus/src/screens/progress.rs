@@ -57,7 +57,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         lines.push(Line::default());
         lines.push(Line::raw("Copias de las tablas anteriores:"));
         let files = app.backups().iter();
-        lines.extend(files.map(|(disk, file)| Line::raw(format!("  {disk}  {}", file.display()))));
+        lines.extend(files.map(|b| Line::raw(format!("  {}  {}", b.path, b.dump.display()))));
     }
     let title = "Discos".to_string();
     let text = Paragraph::new(lines)

@@ -1,8 +1,6 @@
 //! What the screens show and how they answer. It neither reads disks nor
 //! draws: what takes time leaves as an `Effect` and comes back as a `Msg`.
 
-use std::path::PathBuf;
-
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use octopus_core::confirm::confirmation_phrase;
 use octopus_core::draft::{
@@ -10,9 +8,9 @@ use octopus_core::draft::{
 };
 use octopus_core::history::History;
 use octopus_core::rules::can_continue;
-use octopus_system::apply::{Applied, ApplyError, Progress};
+use octopus_system::apply::{Applied, ApplyError, Backup, Progress};
 use octopus_system::peek::{PeekError, PeekResult};
-use octopus_system::probe::Probe;
+use octopus_system::probe::{Probe, Unreadable};
 use octopus_system::runner::RunError;
 
 use crate::form::Form;
@@ -32,7 +30,16 @@ pub enum Screen {
 /// Something the caller has to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
-    Peek { disk: usize, number: u32 },
+    /// Number 0 is the whole disk, here and in `Release`.
+    Peek {
+        disk: usize,
+        number: u32,
+    },
+    /// Unmount it.
+    Release {
+        disk: usize,
+        number: u32,
+    },
     Rescan,
     Apply,
     Restore,
@@ -46,6 +53,7 @@ pub enum Msg {
     Mouse(MouseEvent),
     Resize(u16, u16),
     Peeked(Result<PeekResult, PeekError>),
+    Released(Result<(), RunError>),
     Rescanned(Result<Probe, RunError>),
     Progress(Progress),
     Applied(Result<Applied, ApplyError>),
@@ -63,6 +71,7 @@ pub enum Focus {
 pub enum Question {
     NewTable,
     Reread,
+    Release { number: u32 },
     Quit,
 }
 
@@ -129,13 +138,17 @@ pub struct App {
     pub(crate) failure: Option<Failure>,
     pub(crate) theme: Theme,
     size: (u16, u16),
-    backups: Vec<(String, PathBuf)>,
+    backups: Vec<Backup>,
+    unreadable: Vec<Unreadable>,
     only_trying: bool,
 }
 
 impl App {
     pub fn new(probe: Probe) -> Self {
-        Self::for_draft(Draft::from_disks(probe.disks))
+        Self {
+            unreadable: probe.unreadable,
+            ..Self::for_draft(Draft::from_disks(probe.disks))
+        }
     }
 
     pub fn for_draft(draft: Draft) -> Self {
@@ -154,6 +167,7 @@ impl App {
             theme: Theme::basic(),
             size: (80, 24),
             backups: Vec::new(),
+            unreadable: Vec::new(),
             only_trying: false,
         }
     }
@@ -176,19 +190,23 @@ impl App {
     }
 
     /// The tables saved before writing, by disk.
-    pub fn backups(&self) -> &[(String, PathBuf)] {
+    pub fn backups(&self) -> &[Backup] {
         &self.backups
     }
 
     /// The saved tables of the disks that were changed.
-    pub fn to_restore(&self) -> Vec<(String, PathBuf)> {
+    pub fn to_restore(&self) -> Vec<Backup> {
         let touched = self.failure.as_ref().map(|f| f.error.touched());
         let touched = touched.unwrap_or_default();
         let backups = self.backups.iter();
         backups
-            .filter(|(path, _)| touched.contains(path))
+            .filter(|backup| touched.contains(&backup.path))
             .cloned()
             .collect()
+    }
+
+    pub(crate) fn unreadable(&self) -> &[Unreadable] {
+        &self.unreadable
     }
 
     pub(crate) fn only_trying(&self) -> bool {
@@ -220,7 +238,13 @@ impl App {
                 self.dialog = None;
                 self.message = Some(text::peek_error(&error));
             }
+            Msg::Released(Ok(())) => return Some(self.reread()),
+            Msg::Released(Err(error)) => {
+                self.dialog = None;
+                self.message = Some(format!("No se pudo desmontar: {}", error.reason()));
+            }
             Msg::Rescanned(Ok(probe)) => {
+                self.unreadable = probe.unreadable;
                 self.history = History::new(Draft::from_disks(probe.disks));
                 self.dialog = None;
                 self.focus = Focus::Disks;
@@ -234,8 +258,8 @@ impl App {
             }
             Msg::Progress(progress) => {
                 self.log.push(text::progress(&progress));
-                if let Progress::BackedUp { path, file } = progress {
-                    self.backups.push((path, file));
+                if let Progress::BackedUp(backup) = progress {
+                    self.backups.push(backup);
                 }
             }
             Msg::Applied(Ok(applied)) => {
@@ -244,7 +268,7 @@ impl App {
             }
             Msg::Applied(Err(error)) => {
                 let mut lost = error.touched();
-                lost.retain(|disk| self.backups.iter().all(|(path, _)| path != disk));
+                lost.retain(|disk| self.backups.iter().all(|b| b.path != *disk));
                 self.failure = Some(Failure {
                     error,
                     restore: Restore::NotPossible,
@@ -340,8 +364,14 @@ impl App {
                     let disk = self.disk;
                     return Some(Effect::Peek { disk, number });
                 }
+                None if self.whole_content() => {
+                    self.dialog = Some(Dialog::Busy("Mirando adentro, sin escribir…"));
+                    let disk = self.disk;
+                    return Some(Effect::Peek { disk, number: 0 });
+                }
                 None => self.say("Elegí una partición para mirar."),
             },
+            KeyCode::Char('m') => self.ask_release(),
             KeyCode::Char('t') => self.ask_new_table(),
             KeyCode::Char('L') => self.open_unlock(),
             KeyCode::Char('u') => {
@@ -463,6 +493,11 @@ impl App {
             Dialog::Ask(question) if code == KeyCode::Enter => match question {
                 Question::NewTable => self.edit(DiskDraft::replace_table),
                 Question::Reread => return Some(self.reread()),
+                Question::Release { number } => {
+                    self.dialog = Some(Dialog::Busy("Desmontando…"));
+                    let disk = self.disk;
+                    return Some(Effect::Release { disk, number });
+                }
                 Question::Quit => return Some(Effect::Quit),
             },
             Dialog::Ask(_) => self.dialog = Some(dialog),
@@ -534,6 +569,47 @@ impl App {
             self.say("Hay particiones con candado: no se puede vaciar este disco.");
         } else {
             self.dialog = Some(Dialog::Ask(Question::NewTable));
+        }
+    }
+
+    /// The chosen line is a filesystem that fills the disk.
+    fn whole_content(&self) -> bool {
+        let free = matches!(self.rows().get(self.row), Some(Row::Free(_)));
+        let mut disk = self.current_disk().into_iter();
+        free && disk.any(|d| d.disk.content.is_some() && !d.new_table)
+    }
+
+    /// What holds the chosen line, and its number.
+    pub(crate) fn chosen_use(&self) -> Option<(u32, &str)> {
+        let disk = &self.current_disk()?.disk;
+        let number = match self.selected_part() {
+            Some(part) => part.part.number,
+            None if self.whole_content() => 0,
+            None => return None,
+        };
+        let mut parts = disk.table.partitions.iter();
+        let by = match number {
+            0 => disk.in_use.as_deref(),
+            _ => parts.find(|p| p.number == number)?.in_use.as_deref(),
+        };
+        Some((number, by?))
+    }
+
+    /// Only what a file manager mounts: the rest belongs to the live system.
+    fn ask_release(&mut self) {
+        let external = |by: &str| {
+            let mut places = ["/run/media", "/media", "/mnt"].iter();
+            places.any(|place| {
+                by.strip_prefix(place)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+        };
+        match self.chosen_use() {
+            None => self.say("Eso no está montado."),
+            Some((number, by)) if external(by) => {
+                self.dialog = Some(Dialog::Ask(Question::Release { number }));
+            }
+            Some(_) => self.say("Eso lo está usando el sistema: no se puede desmontar desde acá."),
         }
     }
 

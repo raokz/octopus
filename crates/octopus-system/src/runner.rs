@@ -21,6 +21,11 @@ impl Cmd {
         }
     }
 
+    pub fn arg(mut self, arg: &str) -> Self {
+        self.args.push(arg.into());
+        self
+    }
+
     pub fn stdin(mut self, text: &str) -> Self {
         self.stdin = Some(text.into());
         self
@@ -55,6 +60,16 @@ pub enum RunError {
     },
     #[error("unexpected output from {cmd}: {reason}")]
     Parse { cmd: String, reason: String },
+}
+
+impl RunError {
+    /// What the program itself said, when it said something.
+    pub fn reason(&self) -> String {
+        match self {
+            Self::Failed { stderr, .. } if !stderr.is_empty() => stderr.clone(),
+            other => other.to_string(),
+        }
+    }
 }
 
 pub trait CommandRunner: Send + Sync {
@@ -115,11 +130,14 @@ pub mod fake {
 
     use super::*;
 
+    type Rule = Box<dyn Fn(&Cmd) -> Option<Output> + Send + Sync>;
+
     /// Scripted answers by exact command line. The last answer repeats.
     #[derive(Default)]
     pub struct FakeRunner {
         answers: Mutex<HashMap<String, VecDeque<Result<Output, RunError>>>>,
         calls: Mutex<Vec<Cmd>>,
+        rules: Vec<Rule>,
         fallback: Option<Box<FakeRunner>>,
     }
 
@@ -133,6 +151,20 @@ pub mod fake {
                     stderr: stderr.into(),
                 }),
             )
+        }
+
+        /// For commands without an exact answer; the first rule that knows wins.
+        pub fn when(
+            mut self,
+            rule: impl Fn(&Cmd) -> Option<Output> + Send + Sync + 'static,
+        ) -> Self {
+            self.rules.push(Box::new(rule));
+            self
+        }
+
+        /// Any command that starts like this works and prints nothing.
+        pub fn accept(self, start: &'static str) -> Self {
+            self.when(move |cmd| cmd.to_string().starts_with(start).then(Output::default))
         }
 
         /// Answers of another script, for commands this one does not know.
@@ -183,6 +215,9 @@ pub mod fake {
             let mut answers = self.answers.lock().unwrap();
             let line = cmd.to_string();
             let Some(queue) = answers.get_mut(&line) else {
+                if let Some(output) = self.rules.iter().find_map(|rule| rule(cmd)) {
+                    return Ok(output);
+                }
                 if let Some(other) = &self.fallback {
                     return other.run(cmd);
                 }

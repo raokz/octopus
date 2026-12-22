@@ -47,12 +47,20 @@ pub enum Problem {
         disk: usize,
         number: Option<u32>,
     },
+    /// The system does not let anyone write to it.
+    ReadOnly {
+        disk: usize,
+        number: u32,
+    },
+    /// Files of another system can be there already.
+    BootKept,
 }
 
 impl Problem {
     pub fn severity(&self) -> Severity {
         match self {
             Self::BootBelowRecommended
+            | Self::BootKept
             | Self::WindowsMountMustBeReadOnly { .. }
             | Self::DiskFailing { .. } => Severity::Warning,
             _ => Severity::Blocker,
@@ -128,6 +136,7 @@ pub fn check(draft: &Draft) -> Vec<Problem> {
     }
     for (index, disk) in draft.disks.iter().enumerate() {
         check_in_use(index, disk, &mut problems);
+        check_read_only(index, disk, &mut problems);
     }
     problems
 }
@@ -150,6 +159,22 @@ fn check_in_use(index: usize, d: &DiskDraft, problems: &mut Vec<Problem>) {
             problems.push(Problem::InUse {
                 disk: index,
                 number: Some(part.number),
+            });
+        }
+    }
+}
+
+fn check_read_only(index: usize, d: &DiskDraft, problems: &mut Vec<Problem>) {
+    for p in &d.parts {
+        let written = match p.action {
+            Action::Create => false,
+            Action::Format => true,
+            Action::Keep => p.mount.is_some() && p.part.lock.is_none(),
+        };
+        if p.part.read_only && written {
+            problems.push(Problem::ReadOnly {
+                disk: index,
+                number: p.part.number,
             });
         }
     }
@@ -203,6 +228,9 @@ fn check_boot(mounted: &[Mounted], problems: &mut Vec<Problem>) {
             problems.push(Problem::BootTooSmall);
         } else if boot.bytes < RECOMMENDED_BOOT {
             problems.push(Problem::BootBelowRecommended);
+        }
+        if boot.part.action == Action::Keep {
+            problems.push(Problem::BootKept);
         }
     }
 }
@@ -378,5 +406,28 @@ mod tests {
                 number: None
             }]
         );
+    }
+
+    #[test]
+    fn a_kept_boot_partition_is_a_warning() {
+        let mut draft = ready();
+        let boot = find(&mut draft, "/boot");
+        boot.action = Action::Keep;
+        let problems = check(&draft);
+        assert_eq!(problems, [Problem::BootKept]);
+        assert!(can_continue(&draft));
+    }
+    #[test]
+    fn a_read_only_partition_cannot_be_written() {
+        let mut draft = ready();
+        let home = find(&mut draft, "/home");
+        home.part.read_only = true;
+        let expected = [Problem::ReadOnly { disk: 1, number: 1 }];
+        assert_eq!(check(&draft), expected);
+        draft.disks[1].set_mount(1, None).unwrap();
+        assert_eq!(check(&draft), []); // kept and not used
+        draft.disks[1].format(1, FsKind::Ext4, None).unwrap();
+        assert_eq!(check(&draft), expected);
+        assert!(!can_continue(&draft));
     }
 }

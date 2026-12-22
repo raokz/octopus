@@ -77,6 +77,8 @@ pub struct Partition {
     pub lock: Option<LockReason>,
     /// Where it is mounted, "[SWAP]", or the device that sits on top of it.
     pub in_use: Option<String>,
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 /// A filesystem, or something else, that fills a disk without partitions.

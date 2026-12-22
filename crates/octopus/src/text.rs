@@ -178,7 +178,22 @@ pub fn problem(problem: &Problem, draft: &Draft) -> String {
                 None => (model(disk).to_string(), &disk.in_use),
             };
             let by = in_use(by.as_deref().unwrap_or_default());
-            format!("{what} está en uso ({by}). Cerrala y leé los discos con F5.")
+            let how = if by.starts_with("montada") {
+                "Desmontala con m, o cerrala"
+            } else {
+                "Cerrala"
+            };
+            format!("{what} está en uso ({by}). {how} y leé los discos con F5.")
+        }
+        Problem::ReadOnly { disk, number } => {
+            let disk = model(&draft.disks[*disk].disk);
+            format!(
+                "La partición {number} de {disk} está bloqueada en solo lectura: no se puede usar. \
+                 Reiniciá, o elegí otra."
+            )
+        }
+        Problem::BootKept => {
+            "/boot se conserva: lo que ya tenga adentro sigue ocupando lugar.".into()
         }
         Problem::DiskFailing { disk } => {
             format!("{} está fallando.", model(&draft.disks[*disk].disk))
@@ -220,8 +235,9 @@ pub fn peek_error(error: &PeekError) -> String {
 pub fn progress(progress: &Progress) -> String {
     match progress {
         Progress::Checking => "Comparando los discos con lo que se vio".into(),
-        Progress::BackedUp { path, file } => {
-            format!("Copia de la tabla de {path} en {}", file.display())
+        Progress::BackedUp(backup) => {
+            let file = backup.dump.display();
+            format!("Copia de la tabla de {} en {file}", backup.path)
         }
         Progress::WritingTable { path } => format!("Escribiendo la tabla de {path}"),
         Progress::Verifying => "Comprobando las tablas escritas".into(),

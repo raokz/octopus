@@ -13,10 +13,11 @@ use crossterm::execute;
 use octopus::app::{App, Effect, Msg};
 use octopus::screens::draw;
 use octopus::theme::Theme;
+use octopus_core::disk::Disk;
 use octopus_core::fixtures::{home_hdd, windows_nvme};
 use octopus_core::ops::{operations, partition_node};
-use octopus_system::apply::{apply, restore};
-use octopus_system::peek::{PeekError, PeekResult, detect_locks, peek};
+use octopus_system::apply::{format_disks, restore, write_disks};
+use octopus_system::peek::{PeekError, PeekResult, detect_locks, peek, release};
 use octopus_system::probe::{Probe, probe};
 use octopus_system::runner::{RealRunner, RunError};
 use ratatui::DefaultTerminal;
@@ -100,7 +101,7 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App, demo: bool) -> Result<(), 
     app.update(Msg::Resize(size.width, size.height));
     loop {
         terminal.draw(|frame| draw(frame, app)).map_err(text)?;
-        let mut effect = None;
+        let mut effects = Vec::new();
         if event::poll(Duration::from_millis(50)).map_err(text)? {
             let msg = match event::read().map_err(text)? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => Some(Msg::Key(key)),
@@ -108,25 +109,26 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App, demo: bool) -> Result<(), 
                 Event::Resize(width, height) => Some(Msg::Resize(width, height)),
                 _ => None,
             };
-            effect = msg.and_then(|msg| app.update(msg));
+            effects.extend(msg.and_then(|msg| app.update(msg)));
         }
         // Asked before emptying the channel, so its last message is not missed.
         let ended = worker.as_ref().is_some_and(JoinHandle::is_finished);
         while let Ok(msg) = receiver.try_recv() {
-            app.update(msg);
+            effects.extend(app.update(msg));
         }
         if ended && worker.take().is_some_and(|w| w.join().is_err()) {
             return Err("se detuvo por un error interno".into());
         }
-        match effect {
-            None => {}
-            Some(Effect::Quit) => return Ok(()),
-            Some(Effect::OpenShell) => {
-                close_terminal();
-                open_shell();
-                *terminal = open_terminal().map_err(text)?;
+        for effect in effects {
+            match effect {
+                Effect::Quit => return Ok(()),
+                Effect::OpenShell => {
+                    close_terminal();
+                    open_shell();
+                    *terminal = open_terminal().map_err(text)?;
+                }
+                effect => worker = Some(work(effect, app, demo, sender.clone())),
             }
-            Some(effect) => worker = Some(work(effect, app, demo, sender.clone())),
         }
     }
 }
@@ -148,12 +150,21 @@ fn work(effect: Effect, app: &App, demo: bool, sender: Sender<Msg>) -> JoinHandl
             Effect::Peek { .. } if demo => Msg::Peeked(Ok(example_contents())),
             Effect::Peek { disk, number } => {
                 let disk = &draft.disks[disk].disk;
-                let node = partition_node(&disk.path, number);
                 let part = disk.table.partitions.iter().find(|p| p.number == number);
-                Msg::Peeked(match part.and_then(|p| p.fs.as_ref()) {
+                let fs = match number {
+                    0 => disk.content.as_ref().map(|c| &c.fs),
+                    _ => part.and_then(|p| p.fs.as_ref()),
+                };
+                let node = node(disk, number);
+                Msg::Peeked(match fs {
                     Some(fs) => peek(&RealRunner, &node, fs, Path::new(MOUNT_DIR)),
                     None => Err(PeekError::Unsupported),
                 })
+            }
+            Effect::Release { .. } if demo => Msg::Released(Ok(())),
+            Effect::Release { disk, number } => {
+                let node = node(&draft.disks[disk].disk, number);
+                Msg::Released(release(&RealRunner, &node))
             }
             Effect::Rescan => Msg::Rescanned(read_disks(demo)),
             Effect::Apply => {
@@ -161,12 +172,16 @@ fn work(effect: Effect, app: &App, demo: bool, sender: Sender<Msg>) -> JoinHandl
                 let ops = operations(&draft);
                 let dir = Path::new(BACKUP_DIR);
                 let mut tell = |progress| drop(sender.send(Msg::Progress(progress)));
-                Msg::Applied(apply(&RealRunner, &expected, &ops, dir, &mut tell))
+                let done = write_disks(&RealRunner, &expected, &ops, dir, &mut tell);
+                Msg::Applied(done.and_then(|done| {
+                    format_disks(&RealRunner, &draft, &ops, &mut tell)?;
+                    Ok(done)
+                }))
             }
             Effect::Restore => {
-                let restored = backups.into_iter().map(|(path, file)| {
-                    let result = restore(&RealRunner, &path, &file);
-                    (path, result)
+                let restored = backups.into_iter().map(|backup| {
+                    let result = restore(&RealRunner, &backup);
+                    (backup.path, result)
                 });
                 Msg::Restored(restored.collect())
             }
@@ -176,11 +191,20 @@ fn work(effect: Effect, app: &App, demo: bool, sender: Sender<Msg>) -> JoinHandl
     })
 }
 
+/// The partition, or the disk itself for number 0.
+fn node(disk: &Disk, number: u32) -> String {
+    match number {
+        0 => disk.path.clone(),
+        _ => partition_node(&disk.path, number),
+    }
+}
+
 fn read_disks(demo: bool) -> Result<Probe, RunError> {
     if demo {
         return Ok(Probe {
             disks: vec![windows_nvme(), home_hdd()],
             hidden_boot_disk: None,
+            unreadable: Vec::new(),
         });
     }
     let mut found = probe(&RealRunner)?;
