@@ -133,6 +133,7 @@ pub fn edit_error(error: EditError) -> &'static str {
         EditError::BadLabel => {
             "Esa etiqueta no sirve para este formato: letras sin acento, números, espacios y - _"
         }
+        EditError::BadSubvolume => "Ese subvolumen no se puede usar.",
         EditError::WrongPhrase => "No es la palabra pedida.",
     }
 }

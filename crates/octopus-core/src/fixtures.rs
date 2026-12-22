@@ -2,6 +2,7 @@
 
 use crate::disk::*;
 use crate::draft::{Draft, NewPart};
+use crate::plan::{CpuLevel, InstallPlan, SystemChoices, UserChoices, cache_on_root, windows_boot};
 use crate::size::{GIB, SizeSpec};
 
 const SECTORS: u64 = 1_953_525_168;
@@ -142,4 +143,27 @@ pub fn ready() -> Draft {
     }
     draft.disks[1].set_mount(1, Some("/home".into())).unwrap();
     draft
+}
+
+/// `ready()` with everything else chosen.
+pub fn plan() -> InstallPlan {
+    plan_for(ready())
+}
+
+pub fn plan_for(draft: Draft) -> InstallPlan {
+    InstallPlan {
+        cpu: CpuLevel::Znver4,
+        system: SystemChoices::default(),
+        user: UserChoices {
+            name: "ana".into(),
+            autologin: false,
+            reuse: None,
+            fresh_id: 1000,
+            cache_on_root: cache_on_root(&draft),
+        },
+        compositor: "mango".into(),
+        shell: None,
+        windows_boot: windows_boot(&draft),
+        draft,
+    }
 }

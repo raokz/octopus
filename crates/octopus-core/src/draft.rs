@@ -36,6 +36,9 @@ pub struct PartDraft {
     pub fs: Option<FsKind>,
     pub mount: Option<String>,
     pub label: Option<String>,
+    /// Which part of a kept BTRFS gets mounted; its root if None.
+    #[serde(default)]
+    pub subvol: Option<String>,
 }
 
 /// In sectors, aligned to 1 MiB.
@@ -86,6 +89,8 @@ pub enum EditError {
     BadMount,
     #[error("invalid label for this filesystem")]
     BadLabel,
+    #[error("the subvolume cannot be used")]
+    BadSubvolume,
     #[error("wrong phrase")]
     WrongPhrase,
 }
@@ -114,6 +119,7 @@ impl PartDraft {
             fs: part.fs.clone(),
             mount: None,
             label: part.label.clone(),
+            subvol: None,
         }
     }
 }
@@ -218,6 +224,7 @@ impl DiskDraft {
         }
         part.fs = Some(fs);
         part.label = label;
+        part.subvol = None;
         self.update_type(index);
         Ok(())
     }
@@ -247,6 +254,26 @@ impl DiskDraft {
         check_mount(part.fs.as_ref(), mount.as_deref())?;
         part.mount = mount;
         self.update_type(index);
+        Ok(())
+    }
+
+    pub fn set_subvol(&mut self, number: u32, subvol: Option<String>) -> Result<(), EditError> {
+        let index = self.index(number)?;
+        let part = &mut self.parts[index];
+        // it ends up in `fstab`, where these mean something else
+        let clean = |name: &str| {
+            let bad =
+                |c: char| c.is_whitespace() || c.is_control() || matches!(c, ',' | '\\' | '#');
+            !name.is_empty() && !name.starts_with('/') && !name.contains(bad)
+        };
+        let usable = part.action == Action::Keep && part.fs == Some(FsKind::Btrfs);
+        if subvol
+            .as_deref()
+            .is_some_and(|name| !usable || !clean(name))
+        {
+            return Err(EditError::BadSubvolume);
+        }
+        part.subvol = subvol;
         Ok(())
     }
 
@@ -361,6 +388,7 @@ impl DiskDraft {
             fs: Some(new.fs),
             mount: new.mount,
             label: new.label,
+            subvol: None,
         })
     }
 }
@@ -662,5 +690,21 @@ mod tests {
         let mut d = draft(mbr_disk());
         assert_eq!(d.format(1, FsKind::Ext4, None), Err(EditError::NeedsGpt));
         d.set_mount(1, Some("/home".into())).unwrap();
+    }
+
+    #[test]
+    fn a_subvolume_needs_a_kept_btrfs_and_a_clean_name() {
+        let mut disk = Draft::from_disks(vec![home_hdd()]).disks.remove(0);
+        let home = || Some("@home".to_string());
+        assert_eq!(disk.set_subvol(1, home()), Err(EditError::BadSubvolume));
+        disk.parts[0].fs = Some(FsKind::Btrfs);
+        for bad in ["", "/@", "a b", "a,b", "a\\b", "a\nb"] {
+            let bad = Some(bad.to_string());
+            assert_eq!(disk.set_subvol(1, bad), Err(EditError::BadSubvolume));
+        }
+        disk.set_subvol(1, home()).unwrap();
+        assert_eq!(disk.parts[0].subvol, home());
+        disk.format(1, FsKind::Btrfs, None).unwrap();
+        assert_eq!(disk.parts[0].subvol, None);
     }
 }
