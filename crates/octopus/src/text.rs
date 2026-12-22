@@ -1,6 +1,6 @@
 //! Everything the user reads that depends on data.
 
-use octopus_core::disk::{Disk, DiskKind, FsKind, LockReason, TableKind};
+use octopus_core::disk::{Content, Disk, DiskKind, FsKind, LockReason, TableKind};
 use octopus_core::draft::{Draft, EditError};
 use octopus_core::rules::{Problem, Severity, check};
 use octopus_core::size::SizeError;
@@ -18,6 +18,50 @@ pub fn fit(text: &str, width: usize) -> String {
         cut.push('…');
     }
     cut
+}
+
+/// Splits by words so that no line is wider; what follows the first line is
+/// indented. A word that does not fit is cut in pieces.
+pub fn wrap(text: &str, width: usize, indent: usize) -> Vec<String> {
+    let indent = indent.min(width / 2);
+    let mut lines = Vec::new();
+    let mut rest: Vec<char> = text.chars().collect();
+    while rest.len() > width.max(1) {
+        let space = rest[..=width].iter().rposition(|c| *c == ' ');
+        let at = space.filter(|at| *at > indent).unwrap_or(width.max(1));
+        let tail: String = rest[at..].iter().collect();
+        lines.push(rest[..at].iter().collect());
+        rest = " "
+            .repeat(indent)
+            .chars()
+            .chain(tail.trim_start().chars())
+            .collect();
+    }
+    lines.push(rest.into_iter().collect());
+    lines
+}
+
+/// “label”, or nothing.
+pub fn label(label: Option<&str>) -> String {
+    match label.map(str::trim) {
+        Some(label) if !label.is_empty() => format!("“{label}”"),
+        _ => String::new(),
+    }
+}
+
+pub fn content(content: &Content) -> String {
+    let label = label(content.label.as_deref());
+    format!("{} {label}", filesystem(Some(&content.fs)))
+        .trim_end()
+        .into()
+}
+
+fn in_use(by: &str) -> String {
+    match by {
+        "[SWAP]" => "swap activa".into(),
+        path if path.starts_with('/') => format!("montada en {path}"),
+        device => format!("la usa {device}"),
+    }
 }
 
 pub fn filesystem(fs: Option<&FsKind>) -> &str {
@@ -122,6 +166,20 @@ pub fn problem(problem: &Problem, draft: &Draft) -> String {
         Problem::WindowsMountMustBeReadOnly { number, .. } => {
             format!("La partición {number} es de Windows: se va a montar solo para leer.")
         }
+        Problem::InUse { disk, number } => {
+            let disk = &draft.disks[*disk].disk;
+            let mut parts = disk.table.partitions.iter();
+            let part = number.and_then(|n| parts.find(|p| p.number == n));
+            let (what, by) = match part {
+                Some(part) => (
+                    format!("La partición {} de {}", part.number, model(disk)),
+                    &part.in_use,
+                ),
+                None => (model(disk).to_string(), &disk.in_use),
+            };
+            let by = in_use(by.as_deref().unwrap_or_default());
+            format!("{what} está en uso ({by}). Cerrala y leé los discos con F5.")
+        }
         Problem::DiskFailing { disk } => {
             format!("{} está fallando.", model(&draft.disks[*disk].disk))
         }
@@ -171,6 +229,11 @@ pub fn progress(progress: &Progress) -> String {
     }
 }
 
+fn changed(error: &ApplyError) -> String {
+    let disks = error.touched().join(", ");
+    format!("Discos con la tabla cambiada: {disks}. No se formateó nada.")
+}
+
 /// What happened, and whether anything was written.
 pub fn apply_error(error: &ApplyError) -> (String, String) {
     let nothing = "No se escribió nada en ningún disco.".to_string();
@@ -183,28 +246,56 @@ pub fn apply_error(error: &ApplyError) -> (String, String) {
             format!("{path} ya no es como se mostró. Volvé a leer los discos con F5."),
             nothing,
         ),
+        ApplyError::InUse { node, by } => (
+            format!("{node} está en uso ({}). Cerrala y leé los discos con F5.", in_use(by)),
+            nothing,
+        ),
+        ApplyError::StaleKernel { path, written } => (
+            format!(
+                "Algo está usando {path} y el sistema no pudo tomar la tabla nueva. Reiniciá \
+                 antes de volver a intentar."
+            ),
+            if written.is_empty() {
+                nothing
+            } else {
+                changed(error)
+            },
+        ),
         ApplyError::Rejected { path, reason } => (format!("{path}: {reason}"), nothing),
-        ApplyError::Table {
-            path,
-            reason,
-            written,
-        } => {
-            let mut touched = written.clone();
-            if !touched.contains(path) {
-                touched.push(path.clone());
-            }
-            (
-                format!("Falló la tabla de {path}: {reason}"),
-                format!("Discos que pueden haber cambiado: {}. No se formateó nada.", touched.join(", ")),
-            )
-        }
-        ApplyError::KeptPartitionChanged { path, number } => (
+        ApplyError::Table { path, reason, .. } => (
+            format!("Falló la tabla de {path}: {reason}"),
+            changed(error),
+        ),
+        ApplyError::KeptPartitionChanged { path, number, .. } => (
             format!("La partición {number} de {path} tenía que quedar igual y no quedó igual."),
-            "No se formateó nada.".into(),
+            changed(error),
         ),
         ApplyError::Format { node, reason } => (
             format!("Falló el formato de {node}: {reason}"),
             "Ya se habían escrito las tablas y empezado los formatos: volver a la tabla anterior no recuperaría los datos.".into(),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrapping_loses_nothing() {
+        assert_eq!(wrap("a corta", 10, 4), ["a corta"]);
+        assert_eq!(wrap("uno dos tres", 8, 2), ["uno dos", "  tres"]);
+        assert_eq!(wrap("abcdefghij", 4, 1), ["abcd", " efg", " hij"]);
+        assert_eq!(wrap("      x", 3, 9).concat().trim(), "x");
+        for width in 1..30 {
+            let lines = wrap("  BORRAR  3  “una etiqueta larguísima”  Windows", width, 16);
+            assert!(
+                lines.iter().all(|l| l.chars().count() <= width),
+                "{lines:?}"
+            );
+            let letters = |t: &str| t.replace(' ', "");
+            let all = letters("  BORRAR  3  “una etiqueta larguísima”  Windows");
+            assert_eq!(letters(&lines.concat()), all);
+        }
     }
 }

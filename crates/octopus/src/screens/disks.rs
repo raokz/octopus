@@ -1,7 +1,7 @@
 //! The disks on the left, the partitions of the chosen one on the right.
 
-use octopus_core::disk::{Health, LockReason};
-use octopus_core::draft::{Action, DiskDraft};
+use octopus_core::disk::{Content, Health, LockReason};
+use octopus_core::draft::{Action, DiskDraft, PartDraft};
 use octopus_core::rules::can_continue;
 use octopus_core::size::format_size;
 use ratatui::Frame;
@@ -166,6 +166,10 @@ fn disk_list<'a>(app: &App, area: Rect) -> (Vec<(usize, Line<'a>)>, usize) {
         if disk.health == Health::Failing {
             warnings.push(("está fallando", app.theme.lost));
         }
+        let mut parts = disk.table.partitions.iter();
+        if disk.in_use.is_some() || parts.any(|p| p.in_use.is_some()) {
+            warnings.push(("en uso", app.theme.created));
+        }
         if disk.removable {
             warnings.push(("extraíble", app.theme.created));
         }
@@ -216,8 +220,11 @@ fn draw_table(frame: &mut Frame, app: &App, disk: &DiskDraft, area: Rect) {
             let selected = index == app.row;
             let mark = if selected { "► " } else { "  " };
             let (mut cells, style) = cells(app, disk, row);
-            if area.width < 80 && cells[4].starts_with("candado: ") {
-                cells[4] = short_lock(disk, row).into();
+            if area.width < 80
+                && let Row::Part(index) = row
+                && let Some(short) = short_lock(disk, &disk.parts[*index])
+            {
+                cells[4] = short.into();
             }
             let cells = columns(area.width, cells.each_ref().map(String::as_str));
             let style = if selected && active {
@@ -231,12 +238,18 @@ fn draw_table(frame: &mut Frame, app: &App, disk: &DiskDraft, area: Rect) {
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-fn short_lock(disk: &DiskDraft, row: &Row) -> &'static str {
-    match row {
-        Row::Part(index) if disk.parts[*index].part.lock == Some(LockReason::Unreadable) => {
-            "candado ilegible"
-        }
-        _ => "candado Windows",
+/// The same as in a wide window, in 17 letters.
+fn short_lock(disk: &DiskDraft, part: &PartDraft) -> Option<&'static str> {
+    let unreadable = *part.part.lock.as_ref()? == LockReason::Unreadable;
+    let locked = disk.is_locked(part.part.number);
+    match (part.action, locked, unreadable) {
+        (Action::Create, ..) => None,
+        (Action::Keep, true, false) => Some("candado Windows"),
+        (Action::Keep, true, true) => Some("candado ilegible"),
+        (Action::Keep, false, false) => Some("conservar Windows"),
+        (Action::Keep, false, true) => Some("conservar"),
+        (Action::Format, _, false) => Some("borrar Windows"),
+        (Action::Format, _, true) => Some("formatear"),
     }
 }
 
@@ -255,9 +268,25 @@ fn columns(width: u16, cells: [&str; 6]) -> String {
         .collect()
 }
 
+/// What fills a disk that has no partitions and will stay that way.
+fn whole_content(disk: &DiskDraft) -> Option<&Content> {
+    disk.disk.content.as_ref().filter(|_| !disk.new_table)
+}
+
 fn cells(app: &App, disk: &DiskDraft, row: &Row) -> ([String; 6], Style) {
     let bytes = |sectors: u64| format_size(sectors * disk.disk.sector_size);
     match row {
+        Row::Free(space) if let Some(content) = whole_content(disk) => (
+            [
+                "—".into(),
+                bytes(space.size),
+                text::filesystem(Some(&content.fs)).into(),
+                "—".into(),
+                "disco entero".into(),
+                content.label.clone().unwrap_or_default(),
+            ],
+            Style::new(),
+        ),
         Row::Free(space) => (
             [
                 "—".into(),
@@ -275,11 +304,18 @@ fn cells(app: &App, disk: &DiskDraft, row: &Row) -> ([String; 6], Style) {
             let locked = disk.is_locked(number);
             let (action, style) = match (p.action, &p.part.lock) {
                 (Action::Create, _) => ("crear".to_string(), app.theme.created),
-                (Action::Format, _) => ("formatear".into(), app.theme.lost),
+                (Action::Format, Some(lock)) => (
+                    format!("formatear, se pierde: {}", text::lock(lock)),
+                    app.theme.lost,
+                ),
+                (Action::Format, None) => ("formatear".into(), app.theme.lost),
                 (Action::Keep, Some(lock)) if locked => {
                     (format!("candado: {}", text::lock(lock)), Style::new())
                 }
-                (Action::Keep, _) => ("conservar".into(), Style::new()),
+                (Action::Keep, Some(lock)) => {
+                    (format!("conservar: {}", text::lock(lock)), Style::new())
+                }
+                (Action::Keep, None) => ("conservar".into(), Style::new()),
             };
             let cells = [
                 number.to_string(),
@@ -312,7 +348,7 @@ fn bar<'a>(app: &App, disk: &DiskDraft, width: usize) -> Line<'a> {
             if index == app.row && app.focus == Focus::Table {
                 style = app.theme.accent;
             }
-            let fill = if matches!(row, Row::Free(_)) {
+            let fill = if matches!(row, Row::Free(_)) && whole_content(disk).is_none() {
                 "░"
             } else {
                 "█"

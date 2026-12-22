@@ -3,12 +3,13 @@ use std::path::PathBuf;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use octopus::app::{App, Effect, Msg, Screen};
 use octopus::screens::draw;
-use octopus_core::disk::{FsKind, Health};
+use octopus_core::disk::{Content, FsKind, Health, TableKind};
 use octopus_core::draft::{Action, Draft};
 use octopus_core::fixtures::{home_hdd, ready, windows_nvme};
 use octopus_system::apply::{Applied, ApplyError, Progress};
 use octopus_system::peek::PeekResult;
 use octopus_system::probe::Probe;
+use octopus_system::runner::RunError;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
@@ -257,40 +258,161 @@ fn deleted_partitions_are_named_in_the_summary() {
     ));
     assert!(text.contains("BORRAR Corsair MP600"));
 }
+fn failed(error: ApplyError, backups: &[&str]) -> App {
+    let mut a = at_summary(ready());
+    keys(&mut a, "INSTALAR<Enter>");
+    for path in backups {
+        let file = PathBuf::from(format!("/b/{path}"));
+        a.update(Msg::Progress(Progress::BackedUp {
+            path: (*path).into(),
+            file,
+        }));
+    }
+    a.update(Msg::Applied(Err(error)));
+    a
+}
+fn table_error(path: &str, written: &[&str]) -> ApplyError {
+    ApplyError::Table {
+        path: path.into(),
+        reason: "x".into(),
+        written: written.iter().map(|w| (*w).into()).collect(),
+    }
+}
+
 #[test]
 fn failure_offers_restore_only_when_possible() {
-    let failed = |error: ApplyError| {
-        let mut a = at_summary(ready());
-        keys(&mut a, "INSTALAR<Enter>");
-        a.update(Msg::Progress(Progress::BackedUp {
-            path: "/dev/vda".into(),
-            file: PathBuf::from("/b/vda-1"),
-        }));
-        a.update(Msg::Applied(Err(error)));
-        a
-    };
-    let table = ApplyError::Table {
-        path: "/dev/vda".into(),
-        reason: "x".into(),
-        written: vec![],
-    };
-    let mut a = failed(table);
+    let mut a = failed(table_error("/dev/vda", &[]), &["/dev/vda"]);
     assert!(render(&a, 80, 24).contains("Restaurar tabla"));
     assert_eq!(keys(&mut a, "r"), Some(Effect::Restore));
-    assert_eq!(
-        a.backups(),
-        [("/dev/vda".to_string(), PathBuf::from("/b/vda-1"))]
-    );
-    a.update(Msg::Restored(Ok(())));
-    assert!(render(&a, 80, 24).contains("como antes"));
+    assert_eq!(keys(&mut a, "rq"), None); // running
+    a.update(Msg::Restored(vec![("/dev/vda".into(), Ok(()))]));
+    assert!(render(&a, 80, 24).contains("Las tablas quedaron como antes"));
     assert_eq!(keys(&mut a, "r"), None);
 
-    let mut a = failed(ApplyError::Format {
+    let error = ApplyError::Format {
         node: "/dev/vda5".into(),
         reason: "x".into(),
-    });
+    };
+    let mut a = failed(error, &["/dev/vda"]);
     assert!(!render(&a, 80, 24).contains("Restaurar tabla"));
     assert_eq!(keys(&mut a, "r"), None);
+}
+#[test]
+fn restoring_tells_the_truth_about_every_disk() {
+    // vda had no table to save; vdc was never reached
+    let error = table_error("/dev/vdb", &["/dev/vda"]);
+    let mut a = failed(error, &["/dev/vdb", "/dev/vdc"]);
+    let gone = "/dev/vda no tenía tabla";
+    assert!(render(&a, 80, 24).contains(gone));
+    keys(&mut a, "r");
+    assert_eq!(
+        a.to_restore(),
+        [("/dev/vdb".to_string(), PathBuf::from("/b//dev/vdb"))]
+    );
+    let busy = RunError::Io("ocupado".into());
+    a.update(Msg::Restored(vec![("/dev/vdb".into(), Err(busy))]));
+    let text = render(&a, 80, 24);
+    assert!(
+        text.contains("/dev/vdb: no se pudo restaurar") && text.contains("ocupado"),
+        "{text}"
+    );
+    assert_eq!(keys(&mut a, "r"), Some(Effect::Restore));
+    a.update(Msg::Restored(vec![("/dev/vdb".into(), Ok(()))]));
+    let text = render(&a, 80, 24);
+    assert!(
+        text.contains("/dev/vdb quedó como antes") && text.contains(gone),
+        "{text}"
+    );
+    assert!(!text.contains("Las tablas quedaron como antes"));
+}
+#[test]
+fn nothing_to_restore_when_only_an_empty_disk_was_written() {
+    let mut a = failed(table_error("/dev/vda", &[]), &[]);
+    assert!(!render(&a, 80, 24).contains("Restaurar tabla"));
+    assert_eq!(keys(&mut a, "r"), None);
+}
+#[test]
+fn formatting_windows_says_windows() {
+    let mut draft = ready();
+    draft.disks[0].unlock(3, "WINDOWS").unwrap();
+    let a = App::for_draft(draft.clone());
+    let row = |a: &App, number: &str| {
+        let text = render(a, 80, 24);
+        let start = format!("│  {number}  ");
+        text.lines()
+            .find(|l| l.contains(&start))
+            .unwrap()
+            .to_string()
+    };
+    assert!(row(&a, "3").contains("Windows"), "{}", row(&a, "3")); // unlocked is not forgotten
+    draft.disks[0].format(3, FsKind::Btrfs, None).unwrap();
+    assert!(row(&App::for_draft(draft.clone()), "3").contains("Windows"));
+    let text = render(&at_summary(draft), 80, 24);
+    assert!(text.contains("se pierde: NTFS, Windows"), "{text}");
+}
+#[test]
+fn a_long_summary_line_is_wrapped_not_cut() {
+    let mut draft = ready();
+    let label = "fotos de la familia desde 2009 hasta 2024, no borrar";
+    draft.disks[1].disk.table.partitions[0].label = Some(label.into());
+    draft.disks[1].disk.table.partitions[0].fs = Some(FsKind::Other("crypto_LUKS".into()));
+    draft = Draft::from_disks(draft.disks.iter().map(|d| d.disk.clone()).collect());
+    draft.disks[0] = ready().disks[0].clone();
+    let mount = Some("/mnt/almacenamiento/compartido/de/toda/la/casa/en/un/solo/lugar".to_string());
+    let mut formatted = draft.clone();
+    formatted.disks[1]
+        .format(1, FsKind::Ext4, Some("datos-nuevos".into()))
+        .unwrap();
+    formatted.disks[1].set_mount(1, mount).unwrap();
+    draft.disks[1].delete(1).unwrap();
+    for draft in [draft, formatted] {
+        let text = render(&at_summary(draft), 80, 24);
+        let joined: String = text
+            .lines()
+            .map(|l| l.trim_matches(['│', ' ']).to_string() + " ")
+            .collect();
+        let joined = joined.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            joined.contains(label) && joined.contains("crypto_LUKS"),
+            "{text}"
+        );
+    }
+}
+#[test]
+fn a_disk_filled_without_partitions_does_not_look_free() {
+    let mut disk = home_hdd();
+    disk.table.kind = TableKind::Missing;
+    disk.table.partitions.clear();
+    disk.content = Some(Content {
+        fs: FsKind::Ext4,
+        label: Some("FOTOS".into()),
+    });
+    let mut a = App::for_draft(Draft::from_disks(vec![windows_nvme(), disk]));
+    keys(&mut a, "<Down>");
+    let text = render(&a, 80, 24);
+    assert!(
+        text.contains("EXT4") && text.contains("disco entero") && !text.contains("libre"),
+        "{text}"
+    );
+    keys(&mut a, "t");
+    let text = render(&a, 80, 24);
+    assert!(text.contains("EXT4 “FOTOS”"), "{text}");
+    keys(&mut a, "<Enter>");
+    assert!(render(&a, 80, 24).contains("libre"));
+    let mut draft = ready();
+    draft.disks[1] = a.draft().disks[1].clone();
+    let text = render(&at_summary(draft), 80, 24);
+    assert!(text.contains("se pierde: EXT4 “FOTOS”"), "{text}");
+}
+#[test]
+fn what_is_in_use_is_shown_and_explained() {
+    let mut disks = vec![windows_nvme(), home_hdd()];
+    disks[1].table.partitions[0].in_use = Some("/run/media/fotos".into());
+    let mut a = App::for_draft(Draft::from_disks(disks));
+    assert!(render(&a, 80, 24).contains("en uso"));
+    keys(&mut a, "<Down><Tab>eEXT4<Enter>");
+    let text = render(&a, 80, 24);
+    assert!(text.contains("montada en /run/media/fotos"), "{text}");
 }
 #[test]
 fn nothing_interrupts_the_writing() {

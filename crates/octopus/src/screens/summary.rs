@@ -15,6 +15,9 @@ use super::{block, keys};
 use crate::app::App;
 use crate::text;
 
+/// Where the partition number starts, and lines that continue another one.
+const INDENT: usize = 16;
+
 struct Areas {
     list: Rect,
     prompt: Rect,
@@ -38,7 +41,7 @@ fn areas(app: &App, size: Size) -> Areas {
 
 pub fn max_scroll(app: &App, size: Size) -> usize {
     let height = areas(app, size).list.height.saturating_sub(2);
-    lines(app).len().saturating_sub(height.into())
+    lines(app, size.width).len().saturating_sub(height.into())
 }
 
 pub fn draw(frame: &mut Frame, app: &App) {
@@ -49,7 +52,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
     if scroll < max_scroll(app, size) {
         frame_block = frame_block.title_bottom(Line::styled(" ↓ hay más ", app.theme.accent));
     }
-    let list = Paragraph::new(lines(app))
+    let list = Paragraph::new(lines(app, size.width))
         .block(frame_block)
         .scroll((scroll as u16, 0));
     frame.render_widget(list, areas.list);
@@ -91,7 +94,9 @@ pub fn draw(frame: &mut Frame, app: &App) {
     frame.render_widget(help, areas.keys);
 }
 
-fn lines<'a>(app: &App) -> Vec<Line<'a>> {
+/// Every line fits, so none of what is lost can end up outside the window.
+fn lines<'a>(app: &App, width: u16) -> Vec<Line<'a>> {
+    let width = usize::from(width.saturating_sub(2));
     let mut lines = Vec::new();
     for disk in &app.draft().disks {
         if !lines.is_empty() {
@@ -107,7 +112,12 @@ fn lines<'a>(app: &App) -> Vec<Line<'a>> {
         let text = format!(" Aviso: {}", text::problem(warning, app.draft()));
         lines.push(Line::styled(text, app.theme.created));
     }
-    lines
+    let wrapped = lines.into_iter().flat_map(|line| {
+        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+        let pieces = text::wrap(&text, width, INDENT).into_iter();
+        pieces.map(move |piece| Line::styled(piece, line.style))
+    });
+    wrapped.collect()
 }
 
 fn disk_lines(app: &App, d: &DiskDraft, lines: &mut Vec<Line<'_>>) {
@@ -118,57 +128,49 @@ fn disk_lines(app: &App, d: &DiskDraft, lines: &mut Vec<Line<'_>>) {
     }
     header += &format!(" · {} · {}", format_size(disk.id.size_bytes), disk.path);
     lines.push(Line::styled(header, app.theme.accent));
+    let loss = |what: Vec<String>| {
+        let what: Vec<_> = what.into_iter().filter(|w| !w.is_empty()).collect();
+        let text = format!("{}se pierde: {}", " ".repeat(INDENT), what.join(", "));
+        Line::styled(text, app.theme.lost)
+    };
+    let lock = |part: &Partition| part.lock.as_ref().map_or("", text::lock).to_string();
     if d.new_table {
         let text = "   TABLA NUEVA: se pierde todo lo que haya en este disco";
         lines.push(Line::styled(text, app.theme.lost));
+        lines.extend(disk.content.iter().map(|c| loss(vec![text::content(c)])));
     }
     let row = |action: &str, part: &Partition, fs: &str, rest: &str, style: Style| {
         let size = format_size(part.size * disk.sector_size);
         let text = format!(
-            "   {}{}{}{}{rest}",
+            "   {}{}{}{} {rest}",
             text::fit(action, 13),
             text::fit(&part.number.to_string(), 4),
             text::fit(&size, 10),
-            text::fit(fs, 15),
+            text::fit(fs, fs.chars().count().max(8)),
         );
-        Line::styled(text, style)
-    };
-    let label = |label: &Option<String>| match label.as_deref().map(str::trim) {
-        Some(label) if !label.is_empty() => format!("  “{label}”"),
-        _ => String::new(),
+        Line::styled(text.trim_end().to_string(), style)
     };
     for part in &d.deleted {
-        let mut rest = label(&part.label);
-        if let Some(lock) = &part.lock {
-            rest += &format!("  {}", text::lock(lock));
-        }
+        let rest = [lock(part), text::label(part.label.as_deref())].join("  ");
         let fs = text::filesystem(part.fs.as_ref());
-        lines.push(row("BORRAR", part, fs, rest.trim_start(), app.theme.lost));
+        lines.push(row("BORRAR", part, fs, rest.trim(), app.theme.lost));
     }
     let mut parts: Vec<_> = d.parts.iter().collect();
     parts.sort_by_key(|p| p.part.start);
     for p in parts {
         let fs = text::filesystem(p.fs.as_ref());
-        let rest = p.mount.clone().unwrap_or_default() + &label(&p.label);
-        let rest = rest.trim_start();
-        lines.push(match p.action {
-            Action::Keep => row("se conserva", &p.part, fs, rest, Style::new()),
-            Action::Create => row("crear", &p.part, fs, rest, app.theme.created),
-            Action::Format => {
-                let change = format!("{} → {fs}", text::filesystem(p.part.fs.as_ref()));
-                let old = match label(&p.part.label).trim() {
-                    "" => String::new(),
-                    old => format!("  se pierde {old}"),
-                };
-                let rest = format!("{rest}{old}");
-                row(
-                    "FORMATEAR",
-                    &p.part,
-                    &change,
-                    rest.trim_start(),
-                    app.theme.lost,
-                )
-            }
-        });
+        let mount = p.mount.as_deref().unwrap_or_default();
+        let rest = format!("{mount}  {}", text::label(p.label.as_deref()));
+        let (action, style) = match p.action {
+            Action::Keep => ("se conserva", Style::new()),
+            Action::Create => ("crear", app.theme.created),
+            Action::Format => ("FORMATEAR", app.theme.lost),
+        };
+        lines.push(row(action, &p.part, fs, rest.trim(), style));
+        if p.action == Action::Format {
+            let old = text::filesystem(p.part.fs.as_ref());
+            let label = text::label(p.part.label.as_deref());
+            lines.push(loss(vec![old.into(), lock(&p.part), label]));
+        }
     }
 }

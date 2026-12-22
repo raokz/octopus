@@ -49,7 +49,8 @@ pub enum Msg {
     Rescanned(Result<Probe, RunError>),
     Progress(Progress),
     Applied(Result<Applied, ApplyError>),
-    Restored(Result<(), RunError>),
+    /// How it went on every disk that could go back.
+    Restored(Vec<(String, Result<(), RunError>)>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,14 +86,25 @@ pub enum Restore {
     NotPossible,
     Offered,
     Running,
-    Done,
-    Failed(String),
+    Finished(Vec<(String, Result<(), String>)>),
+}
+
+impl Restore {
+    pub(crate) fn can_start(&self) -> bool {
+        match self {
+            Self::Offered => true,
+            Self::Finished(disks) => disks.iter().any(|(_, result)| result.is_err()),
+            Self::NotPossible | Self::Running => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
 pub struct Failure {
     pub error: ApplyError,
     pub restore: Restore,
+    /// Changed disks that had no table to save.
+    pub lost: Vec<String>,
 }
 
 /// A line of the partition table.
@@ -168,6 +180,17 @@ impl App {
         &self.backups
     }
 
+    /// The saved tables of the disks that were changed.
+    pub fn to_restore(&self) -> Vec<(String, PathBuf)> {
+        let touched = self.failure.as_ref().map(|f| f.error.touched());
+        let touched = touched.unwrap_or_default();
+        let backups = self.backups.iter();
+        backups
+            .filter(|(path, _)| touched.contains(path))
+            .cloned()
+            .collect()
+    }
+
     pub(crate) fn only_trying(&self) -> bool {
         self.only_trying
     }
@@ -220,23 +243,25 @@ impl App {
                 self.screen = Screen::Done;
             }
             Msg::Applied(Err(error)) => {
-                let possible = error.can_restore() && !self.backups.is_empty();
+                let mut lost = error.touched();
+                lost.retain(|disk| self.backups.iter().all(|(path, _)| path != disk));
                 self.failure = Some(Failure {
                     error,
-                    restore: if possible {
-                        Restore::Offered
-                    } else {
-                        Restore::NotPossible
-                    },
+                    restore: Restore::NotPossible,
+                    lost,
                 });
+                if !self.to_restore().is_empty()
+                    && let Some(failure) = &mut self.failure
+                {
+                    failure.restore = Restore::Offered;
+                }
                 self.screen = Screen::Failed;
             }
-            Msg::Restored(result) => {
+            Msg::Restored(disks) => {
                 if let Some(failure) = &mut self.failure {
-                    failure.restore = match result {
-                        Ok(()) => Restore::Done,
-                        Err(error) => Restore::Failed(error.to_string()),
-                    };
+                    let disks = disks.into_iter();
+                    let disks = disks.map(|(path, r)| (path, r.map_err(|e| e.to_string())));
+                    failure.restore = Restore::Finished(disks.collect());
                 }
             }
         }
@@ -373,9 +398,7 @@ impl App {
     fn failed_key(&mut self, code: KeyCode) -> Option<Effect> {
         let failure = self.failure.as_mut()?;
         match code {
-            KeyCode::Char('r')
-                if matches!(failure.restore, Restore::Offered | Restore::Failed(_)) =>
-            {
+            KeyCode::Char('r') if failure.restore.can_start() => {
                 failure.restore = Restore::Running;
                 Some(Effect::Restore)
             }
@@ -588,10 +611,7 @@ impl App {
 }
 
 pub(crate) fn nothing_written(error: &ApplyError) -> bool {
-    matches!(
-        error,
-        ApplyError::NotVirtual | ApplyError::DisksChanged { .. } | ApplyError::Rejected { .. }
-    )
+    error.touched().is_empty() && !matches!(error, ApplyError::Format { .. })
 }
 
 /// Partitions and free spaces in the order they have on the disk.

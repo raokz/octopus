@@ -3,7 +3,8 @@
 use std::collections::BTreeSet;
 
 use crate::disk::{FsKind, Health, TYPE_ESP};
-use crate::draft::{Action, Draft, PartDraft};
+use crate::draft::{Action, DiskDraft, Draft, PartDraft};
+use crate::ops::changes_table;
 use crate::size::GIB;
 
 const MIN_ROOT: u64 = 30 * GIB;
@@ -40,6 +41,11 @@ pub enum Problem {
     },
     DiskFailing {
         disk: usize,
+    },
+    /// Something open would have to change: a partition or the whole disk.
+    InUse {
+        disk: usize,
+        number: Option<u32>,
     },
 }
 
@@ -120,7 +126,33 @@ pub fn check(draft: &Draft) -> Vec<Problem> {
     {
         problems.push(Problem::DiskFailing { disk });
     }
+    for (index, disk) in draft.disks.iter().enumerate() {
+        check_in_use(index, disk, &mut problems);
+    }
     problems
+}
+
+/// `sfdisk` refuses a disk with anything open, even a partition that is kept.
+fn check_in_use(index: usize, d: &DiskDraft, problems: &mut Vec<Problem>) {
+    let table = changes_table(d);
+    if table && d.disk.in_use.is_some() {
+        problems.push(Problem::InUse {
+            disk: index,
+            number: None,
+        });
+    }
+    let formatted = |number| {
+        let mut parts = d.parts.iter();
+        parts.any(|p| p.part.number == number && p.action == Action::Format)
+    };
+    for part in &d.disk.table.partitions {
+        if part.in_use.is_some() && (table || formatted(part.number)) {
+            problems.push(Problem::InUse {
+                disk: index,
+                number: Some(part.number),
+            });
+        }
+    }
 }
 
 pub fn can_continue(draft: &Draft) -> bool {
@@ -313,5 +345,38 @@ mod tests {
         recreate(&mut d, 5, "2G", FsKind::Vfat, "/boot");
         assert_eq!(check(&d), vec![Problem::BootBelowRecommended]);
         assert!(can_continue(&d));
+    }
+
+    #[test]
+    fn what_is_in_use_cannot_change() {
+        let mut busy = ready();
+        busy.disks[0].disk.table.partitions[2].in_use = Some("/run/media/x".into());
+        let blocked = Problem::InUse {
+            disk: 0,
+            number: Some(3),
+        };
+        assert_eq!(check(&busy), vec![blocked.clone()]);
+        assert_eq!(blocked.severity(), Severity::Blocker);
+        // the second disk is only mounted later, so it may be in use now
+        let mut kept = ready();
+        kept.disks[1].disk.table.partitions[0].in_use = Some("/home".into());
+        assert_eq!(check(&kept), vec![]);
+        kept.disks[1].format(1, FsKind::Ext4, None).unwrap();
+        assert_eq!(
+            check(&kept),
+            vec![Problem::InUse {
+                disk: 1,
+                number: Some(1)
+            }]
+        );
+        let mut whole = ready();
+        whole.disks[0].disk.in_use = Some("md0".into());
+        assert_eq!(
+            check(&whole),
+            vec![Problem::InUse {
+                disk: 0,
+                number: None
+            }]
+        );
     }
 }

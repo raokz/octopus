@@ -65,6 +65,7 @@ fn read(image: &Path) -> Disk {
             fs: Some(FsKind::Ext4),
             label: None,
             lock: None,
+            in_use: None,
         })
         .collect();
     disk

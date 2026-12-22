@@ -142,7 +142,7 @@ fn open_shell() {
 /// Everything that touches the disks runs in its own thread.
 fn work(effect: Effect, app: &App, demo: bool, sender: Sender<Msg>) -> JoinHandle<()> {
     let draft = app.draft().clone();
-    let backups = app.backups().to_vec();
+    let backups = app.to_restore();
     thread::spawn(move || {
         let msg = match effect {
             Effect::Peek { .. } if demo => Msg::Peeked(Ok(example_contents())),
@@ -163,11 +163,13 @@ fn work(effect: Effect, app: &App, demo: bool, sender: Sender<Msg>) -> JoinHandl
                 let mut tell = |progress| drop(sender.send(Msg::Progress(progress)));
                 Msg::Applied(apply(&RealRunner, &expected, &ops, dir, &mut tell))
             }
-            Effect::Restore => Msg::Restored(
-                backups
-                    .iter()
-                    .try_for_each(|(path, file)| restore(&RealRunner, path, file)),
-            ),
+            Effect::Restore => {
+                let restored = backups.into_iter().map(|(path, file)| {
+                    let result = restore(&RealRunner, &path, &file);
+                    (path, result)
+                });
+                Msg::Restored(restored.collect())
+            }
             Effect::OpenShell | Effect::Quit => return,
         };
         let _ = sender.send(msg);

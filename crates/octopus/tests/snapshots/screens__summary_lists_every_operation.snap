@@ -9,11 +9,11 @@ expression: "render(&app, 80, 24)"
 │   se conserva  2   16 MB     —                                               │
 │   se conserva  3   243 GB    NTFS                                            │
 │   se conserva  4   900 MB    NTFS                                            │
-│   crear        5   4 GB      FAT32          /boot                            │
-│   crear        6   683,4 GB  BTRFS          /                                │
+│   crear        5   4 GB      FAT32    /boot                                  │
+│   crear        6   683,4 GB  BTRFS    /                                      │
 │                                                                              │
 │ ST1000LM014 · TEST0002 · 931,5 GB · /dev/sda                                 │
-│   se conserva  1   931,5 GB  EXT4           /home                            │
+│   se conserva  1   931,5 GB  EXT4     /home                                  │
 │                                                                              │
 │                                                                              │
 │                                                                              │

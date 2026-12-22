@@ -6,7 +6,7 @@ use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Wrap};
 
 use super::{block, keys};
-use crate::app::{App, Restore, Screen, nothing_written};
+use crate::app::{App, Failure, Restore, Screen, nothing_written};
 use crate::text;
 
 pub fn draw(frame: &mut Frame, app: &App) {
@@ -33,24 +33,9 @@ pub fn draw(frame: &mut Frame, app: &App) {
             lines.push(Line::default());
             lines.push(Line::raw(written));
             lines.push(Line::default());
-            match &failure.restore {
-                Restore::NotPossible => {}
-                Restore::Offered => {
-                    lines.push(Line::raw(
-                        "Se puede volver a la tabla de particiones de antes.",
-                    ));
-                    actions.push(("r", "Restaurar tabla"));
-                }
-                Restore::Running => lines.push(Line::raw("Restaurando…")),
-                Restore::Done => lines.push(Line::styled(
-                    "Las tablas quedaron como antes.",
-                    app.theme.accent,
-                )),
-                Restore::Failed(error) => {
-                    let text = format!("No se pudo restaurar: {error}");
-                    lines.push(Line::styled(text, app.theme.lost));
-                    actions.push(("r", "Restaurar tabla"));
-                }
+            restore_lines(app, failure, &mut lines);
+            if failure.restore.can_start() {
+                actions.push(("r", "Restaurar tabla"));
             }
             if nothing_written(&failure.error) {
                 actions.push(("Esc", "volver"));
@@ -80,4 +65,36 @@ pub fn draw(frame: &mut Frame, app: &App) {
         .block(block(app, title, true));
     frame.render_widget(text, body);
     frame.render_widget(keys(app, &actions), help);
+}
+
+fn restore_lines(app: &App, failure: &Failure, lines: &mut Vec<Line<'_>>) {
+    match &failure.restore {
+        Restore::NotPossible => {}
+        Restore::Offered => {
+            lines.push(Line::raw(
+                "Se puede volver a la tabla de particiones de antes.",
+            ));
+        }
+        Restore::Running => lines.push(Line::raw("Restaurando…")),
+        Restore::Finished(disks) => {
+            let all = failure.lost.is_empty() && disks.iter().all(|(_, r)| r.is_ok());
+            if all {
+                let text = "Las tablas quedaron como antes.";
+                lines.push(Line::styled(text, app.theme.accent));
+            } else {
+                lines.extend(disks.iter().map(|(disk, result)| match result {
+                    Ok(()) => Line::styled(format!("{disk} quedó como antes."), app.theme.accent),
+                    Err(error) => {
+                        let text = format!("{disk}: no se pudo restaurar: {error}");
+                        Line::styled(text, app.theme.lost)
+                    }
+                }));
+            }
+        }
+    }
+    lines.extend(failure.lost.iter().map(|disk| {
+        let text =
+            format!("{disk} no tenía tabla de particiones, así que no se puede volver atrás.");
+        Line::styled(text, app.theme.lost)
+    }));
 }

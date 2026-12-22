@@ -21,6 +21,7 @@ fn partition(number: u32, start: u64, size: u64, type_id: &str) -> Partition {
         fs: None,
         label: None,
         lock: None,
+        in_use: None,
     }
 }
 
@@ -62,6 +63,8 @@ pub fn windows_nvme() -> Disk {
         kind: DiskKind::Nvme,
         removable: false,
         health: Health::Good,
+        content: None,
+        in_use: None,
         table: gpt(
             "11111111-1111-4111-8111-111111111111",
             vec![boot, reserved, system, recovery],
@@ -84,6 +87,8 @@ pub fn home_hdd() -> Disk {
         kind: DiskKind::Hdd,
         removable: false,
         health: Health::Good,
+        content: None,
+        in_use: None,
         table: gpt("22222222-2222-4222-8222-222222222222", vec![home]),
     }
 }

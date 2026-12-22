@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::disk::{
-    Disk, FsKind, Partition, TYPE_ESP, TYPE_LINUX, TYPE_SWAP, TableKind, gpt_bounds,
+    Disk, FsKind, Partition, TYPE_ESP, TYPE_LINUX, TYPE_SWAP, TYPES_LINUX_FOLDER, TableKind,
+    gpt_bounds,
 };
 use crate::size::{MIB, SizeSpec};
 
@@ -27,7 +28,8 @@ pub enum Action {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartDraft {
-    /// As it is on the disk, or as it will be if `action` is `Create`.
+    /// As it is on the disk, or as it will be if `action` is `Create`. With
+    /// `Format` only the type can differ from the disk.
     pub part: Partition,
     pub action: Action,
     /// Filesystem and label once applied.
@@ -204,6 +206,7 @@ impl DiskDraft {
         label: Option<String>,
     ) -> Result<(), EditError> {
         let index = self.editable(number)?;
+        self.require_gpt()?;
         let bytes = self.parts[index].part.size * self.disk.sector_size;
         check_filesystem(&fs, bytes, label.as_deref())?;
         let part = &mut self.parts[index];
@@ -215,18 +218,25 @@ impl DiskDraft {
         }
         part.fs = Some(fs);
         part.label = label;
+        self.update_type(index);
         Ok(())
     }
 
     /// Goes back to leaving an existing partition as it is.
     pub fn keep(&mut self, number: u32) -> Result<(), EditError> {
         let index = self.index(number)?;
+        let original = self
+            .disk
+            .table
+            .partitions
+            .iter()
+            .find(|p| p.number == number);
         let part = &mut self.parts[index];
-        if part.action == Action::Create {
-            return Err(EditError::NoSuchPartition);
-        }
+        let original = original
+            .filter(|_| part.action != Action::Create)
+            .ok_or(EditError::NoSuchPartition)?;
         let mount = part.mount.take();
-        *part = PartDraft::kept(&part.part);
+        *part = PartDraft::kept(original);
         part.mount = mount.filter(|_| can_mount(part.fs.as_ref()));
         Ok(())
     }
@@ -235,11 +245,28 @@ impl DiskDraft {
         let index = self.index(number)?;
         let part = &mut self.parts[index];
         check_mount(part.fs.as_ref(), mount.as_deref())?;
-        if part.action == Action::Create {
-            part.part.type_id = type_for(part.fs.as_ref(), mount.as_deref()).into();
-        }
         part.mount = mount;
+        self.update_type(index);
         Ok(())
+    }
+
+    /// Windows goes by the type, not by the contents: a Linux filesystem with
+    /// a Microsoft type looks to it like a disk to be formatted.
+    fn update_type(&mut self, index: usize) {
+        let part = &mut self.parts[index];
+        if part.action == Action::Keep {
+            return;
+        }
+        let wanted = type_for(part.fs.as_ref(), part.mount.as_deref());
+        let now = &part.part.type_id;
+        let fits = |types: &[&str]| types.iter().any(|t| now.eq_ignore_ascii_case(t));
+        let already = fits(&[wanted])
+            || part.action == Action::Format
+                && wanted == TYPE_LINUX
+                && (part.fs == Some(FsKind::Vfat) || fits(&TYPES_LINUX_FOLDER));
+        if !already {
+            part.part.type_id = wanted.into();
+        }
     }
 
     /// Drops every partition and starts an empty GPT.
@@ -327,6 +354,7 @@ impl DiskDraft {
                 fs: None,
                 label: None,
                 lock: None,
+                in_use: None,
             },
             action: Action::Create,
             fs: Some(new.fs),
@@ -601,5 +629,37 @@ mod tests {
             Err(EditError::NeedsGpt)
         );
         assert_eq!(d.delete(1), Err(EditError::NeedsGpt)); // would rewrite the MBR table
+    }
+
+    #[test]
+    fn formatting_gives_the_partition_a_matching_type() {
+        // Windows treats its own type as its own disk, whatever is inside
+        let mut d = draft(windows_nvme());
+        let before = d.clone();
+        d.unlock(3, UNLOCK_PHRASE).unwrap();
+        d.format(3, FsKind::Btrfs, None).unwrap();
+        assert_eq!(part(&d, 3).part.type_id, TYPE_LINUX);
+        d.format(3, FsKind::Vfat, None).unwrap();
+        d.set_mount(3, Some("/boot".into())).unwrap();
+        assert_eq!(part(&d, 3).part.type_id, TYPE_ESP);
+        d.format(3, FsKind::Swap, None).unwrap();
+        assert_eq!(part(&d, 3).part.type_id, TYPE_SWAP);
+        d.keep(3).unwrap();
+        assert_eq!(d.parts, before.parts);
+    }
+    #[test]
+    fn a_linux_type_is_left_as_it_is() {
+        const HOME: &str = "933AC7E1-2EB4-4F13-B844-0E14E2AEF915";
+        let mut disk = home_hdd();
+        disk.table.partitions[0].type_id = HOME.into();
+        let mut d = draft(disk);
+        d.format(1, FsKind::Btrfs, None).unwrap();
+        assert_eq!(part(&d, 1).part.type_id, HOME);
+    }
+    #[test]
+    fn mbr_partitions_are_not_formatted() {
+        let mut d = draft(mbr_disk());
+        assert_eq!(d.format(1, FsKind::Ext4, None), Err(EditError::NeedsGpt));
+        d.set_mount(1, Some("/home".into())).unwrap();
     }
 }

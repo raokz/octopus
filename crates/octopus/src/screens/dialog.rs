@@ -113,11 +113,14 @@ pub fn draw(frame: &mut Frame, app: &App, dialog: &Dialog) {
 fn question_text(app: &App, question: Question) -> (&'static str, String) {
     match question {
         Question::NewTable => {
-            let disk = app.current_disk().map_or("", |d| text::model(&d.disk));
+            let disk = app.current_disk().map(|d| &d.disk);
+            let content = disk.and_then(|d| d.content.as_ref()).map(text::content);
+            let content = content.map_or(String::new(), |c| format!(": {c}"));
+            let disk = disk.map_or("", text::model);
             (
                 "Tabla nueva",
                 format!(
-                    "Se va a perder todo lo que hay en {disk}. Todavía no se escribe nada y se \
+                    "Se va a perder todo lo que hay en {disk}{content}. Todavía no se escribe nada y se \
                      puede deshacer con u. ¿Vaciarlo?"
                 ),
             )

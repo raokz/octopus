@@ -64,8 +64,16 @@ pub fn operations(draft: &Draft) -> Vec<Operation> {
     tables.chain(formats).collect()
 }
 
-fn changes_table(d: &DiskDraft) -> bool {
-    d.new_table || !d.deleted.is_empty() || d.parts.iter().any(|p| p.action == Action::Create)
+pub(crate) fn changes_table(d: &DiskDraft) -> bool {
+    let same_type = |part: &Partition| {
+        let mut on_disk = d.disk.table.partitions.iter();
+        on_disk.any(|p| p.number == part.number && p.type_id == part.type_id)
+    };
+    d.new_table
+        || !d.deleted.is_empty()
+        || d.parts
+            .iter()
+            .any(|p| p.action == Action::Create || !same_type(&p.part))
 }
 
 /// The whole table as `sfdisk` reads it, existing partitions included.
@@ -201,5 +209,16 @@ mod tests {
             script.contains(r#"name="dátos \x22viejos\x22 \x5c 1\x0a""#),
             "{script}"
         );
+    }
+
+    #[test]
+    fn a_new_type_is_written_before_formatting() {
+        let mut d = Draft::from_disks(vec![windows_nvme()]);
+        d.disks[0].unlock(3, "WINDOWS").unwrap();
+        d.disks[0].format(3, FsKind::Btrfs, None).unwrap();
+        let ops = operations(&d);
+        assert!(matches!(&ops[0], Operation::WriteTable { script, .. }
+            if script.contains(&format!("type={}, uuid=00000000-0000-4000-8000-000000000003", crate::disk::TYPE_LINUX))));
+        assert!(matches!(ops[2], Operation::Format { number: 3, .. }));
     }
 }

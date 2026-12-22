@@ -6,7 +6,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use octopus_core::disk::{Disk, FsKind, Partition, TableKind};
+use octopus_core::disk::{Disk, FsKind, Health, Partition, TableKind};
 use octopus_core::ops::{Operation, partition_node};
 use thiserror::Error;
 
@@ -47,13 +47,41 @@ pub enum ApplyError {
     #[error("formatting {node}: {reason}")]
     Format { node: String, reason: String },
     #[error("partition {number} of {path} is not as it was")]
-    KeptPartitionChanged { path: String, number: u32 },
+    KeptPartitionChanged {
+        path: String,
+        number: u32,
+        written: Vec<String>,
+    },
+    /// Nothing was written yet.
+    #[error("{node} is in use: {by}")]
+    InUse { node: String, by: String },
+    /// Formatting now would write where the partitions used to be.
+    #[error("the kernel still uses the old table of {path}")]
+    StaleKernel { path: String, written: Vec<String> },
 }
 
 impl ApplyError {
     /// Putting the old table back only helps while nothing was formatted.
     pub fn can_restore(&self) -> bool {
-        matches!(self, Self::Table { .. } | Self::KeptPartitionChanged { .. })
+        !self.touched().is_empty()
+    }
+
+    /// Disks whose table was, or could have been, replaced. Empty after a
+    /// format, since going back would not help any more.
+    pub fn touched(&self) -> Vec<String> {
+        match self {
+            Self::Table { path, written, .. } => {
+                let mut touched = written.clone();
+                if !touched.contains(path) {
+                    touched.push(path.clone());
+                }
+                touched
+            }
+            Self::KeptPartitionChanged { written, .. } | Self::StaleKernel { written, .. } => {
+                written.clone()
+            }
+            _ => Vec::new(),
+        }
     }
 }
 
@@ -101,6 +129,15 @@ pub fn apply(
         });
     }
 
+    check_unused(&now, ops)?;
+    for disk in expected {
+        let mut new_tables = ops.iter().filter_map(as_table).filter(|t| t.new_table);
+        let touched = ops.iter().any(|op| op_path(op) == disk.path);
+        if touched && !new_tables.any(|t| t.path == disk.path) {
+            check_kernel(runner, disk, &disk.table.partitions, &[])?;
+        }
+    }
+
     let tables: Vec<TableWrite> = ops.iter().filter_map(as_table).collect();
     let mut backups = Vec::new();
     for table in &tables {
@@ -128,7 +165,7 @@ pub fn apply(
     write_tables(runner, &tables, progress)?;
     if !tables.is_empty() {
         progress(Progress::Verifying);
-        verify(runner, expected, &tables)?;
+        verify(runner, &tables)?;
     }
     format_all(runner, ops, progress)?;
     Ok(Applied { backups })
@@ -140,8 +177,20 @@ pub fn restore(runner: &dyn CommandRunner, path: &str, backup: &Path) -> Result<
         return Err(RunError::Io(ApplyError::NotVirtual.to_string()));
     }
     let script = fs::read_to_string(backup).map_err(|e| RunError::Io(e.to_string()))?;
+    let as_before = || {
+        let dump = runner.run(&Cmd::new("sfdisk", &["--dump", path]));
+        dump.is_ok_and(|dump| dump.status == 0 && dump.stdout == script)
+    };
+    if as_before() {
+        return Ok(());
+    }
     runner.check(&sfdisk("--lock=yes", false, path).stdin(&script))?;
-    settle(runner)
+    settle(runner)?;
+    if as_before() {
+        Ok(())
+    } else {
+        Err(RunError::Io("the table is still different".into()))
+    }
 }
 
 fn is_virtual_machine(runner: &dyn CommandRunner) -> bool {
@@ -180,15 +229,117 @@ fn as_table(op: &Operation) -> Option<TableWrite<'_>> {
     }
 }
 
-/// Health can change on its own and locks come from looking inside, so
-/// neither says that the disk is another one.
+/// Health can change on its own, locks come from looking inside and use is
+/// checked apart, so none of them says that the disk is another one.
 fn same(now: &Disk, expected: &Disk) -> bool {
-    let mut expected = expected.clone();
-    expected.health = now.health.clone();
-    for part in &mut expected.table.partitions {
-        part.lock = None;
+    let identity = |disk: &Disk| {
+        let mut disk = disk.clone();
+        disk.health = Health::Unknown;
+        disk.in_use = None;
+        for part in &mut disk.table.partitions {
+            part.lock = None;
+            part.in_use = None;
+        }
+        disk
+    };
+    identity(now) == identity(expected)
+}
+
+/// `sfdisk --no-act` does not notice, and by the time the real one refuses
+/// another disk could be written already.
+fn check_unused(now: &[Disk], ops: &[Operation]) -> Result<(), ApplyError> {
+    for op in ops {
+        let disk = now.iter().find(|d| d.path == op_path(op));
+        if let Some(disk) = disk {
+            let only = match op {
+                Operation::WriteTable { .. } => None,
+                Operation::WipeSignatures { number, .. } | Operation::Format { number, .. } => {
+                    Some(*number)
+                }
+            };
+            let parts = disk.table.partitions.iter();
+            let parts = parts
+                .filter(|p| only.is_none_or(|n| n == p.number))
+                .map(|p| (partition_node(&disk.path, p.number), &p.in_use));
+            let whole = [(disk.path.clone(), &disk.in_use)];
+            if let Some((node, Some(by))) =
+                whole.into_iter().chain(parts).find(|(_, u)| u.is_some())
+            {
+                let by = by.clone();
+                return Err(ApplyError::InUse { node, by });
+            }
+        }
     }
-    *now == expected
+    Ok(())
+}
+
+fn kernel_view(path: &str) -> Cmd {
+    // without NAME there is no tree, only a flat list
+    let columns = "NAME,PATH,TYPE,START,SIZE";
+    Cmd::new("lsblk", &["--json", "--bytes", "--output", columns, path])
+}
+
+/// `sfdisk` succeeds even if something kept the kernel from reading the new
+/// table. Then /dev/vda1 still is the old partition 1.
+fn check_kernel(
+    runner: &dyn CommandRunner,
+    disk: &Disk,
+    partitions: &[Partition],
+    written: &[String],
+) -> Result<(), ApplyError> {
+    let path = &disk.path;
+    if kernel_agrees(runner, disk, partitions) {
+        return Ok(());
+    }
+    let _ = runner.run(&Cmd::new("blockdev", &["--rereadpt", path]));
+    let _ = settle(runner);
+    if kernel_agrees(runner, disk, partitions) {
+        return Ok(());
+    }
+    Err(ApplyError::StaleKernel {
+        path: path.clone(),
+        written: written.to_vec(),
+    })
+}
+
+fn kernel_agrees(runner: &dyn CommandRunner, disk: &Disk, partitions: &[Partition]) -> bool {
+    let Ok(output) = runner.check(&kernel_view(&disk.path)) else {
+        return false;
+    };
+    let tree: serde_json::Value = serde_json::from_str(&output.stdout).unwrap_or_default();
+    let mut seen: Vec<(String, u64, u64)> = Vec::new();
+    for child in tree["blockdevices"][0]["children"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        if child["type"] != "part" {
+            continue;
+        }
+        let (Some(node), Some(start), Some(bytes)) = (
+            child["path"].as_str(),
+            child["start"].as_u64(),
+            child["size"].as_u64(),
+        ) else {
+            return false;
+        };
+        // the kernel always counts in 512 bytes
+        seen.push((node.into(), start * 512, bytes));
+    }
+    let sector = disk.sector_size;
+    let mut wanted: Vec<_> = partitions
+        .iter()
+        .map(|p| {
+            (
+                partition_node(&disk.path, p.number),
+                p.start * sector,
+                p.size * sector,
+            )
+        })
+        .collect();
+    seen.sort();
+    wanted.sort();
+    seen == wanted
 }
 
 fn settle(runner: &dyn CommandRunner) -> Result<(), RunError> {
@@ -260,11 +411,7 @@ fn paths(tables: &[TableWrite]) -> Vec<String> {
 }
 
 /// Reads the disks again and compares every partition with what was asked.
-fn verify(
-    runner: &dyn CommandRunner,
-    expected: &[Disk],
-    tables: &[TableWrite],
-) -> Result<(), ApplyError> {
+fn verify(runner: &dyn CommandRunner, tables: &[TableWrite]) -> Result<(), ApplyError> {
     let failed = |path: &str, reason: String| ApplyError::Table {
         path: path.into(),
         reason,
@@ -275,16 +422,13 @@ fn verify(
         .map_err(|e| failed(tables[0].path, reason(&e)))?
         .disks;
     for table in tables {
-        let find = |disks: &[Disk]| disks.iter().find(|d| d.path == table.path).cloned();
-        let written = find(&now).ok_or_else(|| failed(table.path, "the disk is gone".into()))?;
-        let old = find(expected).filter(|_| !table.new_table);
+        let written = now.iter().find(|d| d.path == table.path);
+        let written = written.ok_or_else(|| failed(table.path, "the disk is gone".into()))?;
         for wanted in table.partitions {
             let number = wanted.number;
             let found = written.table.partitions.iter().find(|p| p.number == number);
-            let kept = old
-                .iter()
-                .flat_map(|d| &d.table.partitions)
-                .any(|p| p == wanted);
+            // also the formatted ones: only their type may change
+            let kept = !table.new_table && wanted.uuid.is_some();
             let place = |p: &Partition| (p.start, p.size, p.type_id.to_ascii_uppercase());
             let ids = |p: &Partition| (p.uuid.clone(), p.name.clone(), p.attrs.clone());
             let right = found
@@ -296,6 +440,7 @@ fn verify(
                 ApplyError::KeptPartitionChanged {
                     path: table.path.into(),
                     number,
+                    written: paths(tables),
                 }
             } else {
                 failed(table.path, format!("partition {number} was not created"))
@@ -304,6 +449,7 @@ fn verify(
         if written.table.partitions.len() != table.partitions.len() {
             return Err(failed(table.path, "there are partitions left over".into()));
         }
+        check_kernel(runner, written, table.partitions, &paths(tables))?;
     }
     Ok(())
 }
@@ -418,9 +564,9 @@ mod tests {
                     .table
                     .partitions
                     .iter()
-                    .map(|p| json!({"name": "part", "path": partition_node(&d.path, p.number), "type": "part", "fstype": fs(&p.fs), "label": p.label}))
+                    .map(|p| json!({"name": "part", "path": partition_node(&d.path, p.number), "type": "part", "fstype": fs(&p.fs), "label": p.label, "mountpoints": [p.in_use]}))
                     .collect();
-                json!({"name": "disk", "path": d.path, "type": "disk", "size": d.id.size_bytes, "model": d.id.model, "serial": d.id.serial, "log-sec": d.sector_size, "tran": (d.kind == DiskKind::Nvme).then_some("nvme"), "rota": d.kind == DiskKind::Hdd, "children": children})
+                json!({"name": "disk", "path": d.path, "type": "disk", "size": d.id.size_bytes, "model": d.id.model, "serial": d.id.serial, "log-sec": d.sector_size, "tran": (d.kind == DiskKind::Nvme).then_some("nvme"), "rota": d.kind == DiskKind::Hdd, "mountpoints": [d.in_use], "children": children})
             })
             .collect();
         runner = runner.on(
@@ -444,6 +590,17 @@ mod tests {
                 "",
             );
         }
+        geometry(runner, disks)
+    }
+    /// What the kernel believes, which can differ from what is on the disk.
+    fn geometry(mut runner: FakeRunner, disks: &[Disk]) -> FakeRunner {
+        for d in disks {
+            let parts: Vec<_> = d.table.partitions.iter()
+                .map(|p| json!({"path": partition_node(&d.path, p.number), "type": "part", "start": p.start, "size": p.size * 512}))
+                .collect();
+            let tree = json!({"blockdevices": [{"path": d.path, "type": "disk", "start": null, "size": 1, "children": parts}]});
+            runner = runner.on(&kernel_view(&d.path).to_string(), 0, &tree.to_string(), "");
+        }
         runner
     }
     fn fixed(status_of_detect: i32) -> FakeRunner {
@@ -459,6 +616,7 @@ mod tests {
         for path in ["/dev/vda", "/dev/vdb"] {
             runner = runner
                 .on(&format!("smartctl --json --health {path}"), 0, "", "")
+                .on(&format!("blockdev --rereadpt {path}"), 1, "", "busy")
                 .on(
                     &format!("sfdisk --dump {path}"),
                     0,
@@ -647,7 +805,8 @@ mod tests {
             error,
             ApplyError::KeptPartitionChanged {
                 path: "/dev/vda".into(),
-                number: 3
+                number: 3,
+                written: vec!["/dev/vda".into()]
             }
         );
         assert!(error.can_restore());
@@ -748,5 +907,102 @@ mod tests {
             calls.last().unwrap().args,
             ["-q", "-F", "-L", "mis datos", "/dev/vdb1"]
         );
+    }
+
+    #[test]
+    fn stops_when_the_kernel_still_uses_the_old_table() {
+        let draft = virtual_ready();
+        let wrong = |now: Vec<Disk>, later: Vec<Disk>| {
+            let runner = sees(fixed(0), &now);
+            let mut runner = sees(runner, &later);
+            // the disk has the new table, the kernel the old one
+            for d in &later {
+                runner = runner.only_drop(&kernel_view(&d.path).to_string());
+            }
+            formats(tables(geometry(runner, &now), "/dev/vda", 0, 0), 0)
+        };
+        let runner = wrong(before(&draft), after(&draft));
+        let error = run(&runner, &draft).unwrap_err();
+        assert_eq!(
+            error,
+            ApplyError::StaleKernel {
+                path: "/dev/vda".into(),
+                written: vec!["/dev/vda".into()]
+            }
+        );
+        assert!(error.can_restore());
+        let lines = runner.lines();
+        assert!(lines.contains(&"blockdev --rereadpt /dev/vda".to_string()));
+        assert!(
+            lines
+                .iter()
+                .all(|c| !c.starts_with("wipefs") && !c.starts_with("mk"))
+        );
+    }
+    #[test]
+    fn a_stale_kernel_is_noticed_before_formatting_without_a_new_table() {
+        let mut draft = Draft::from_disks(before(&virtual_ready()));
+        draft.disks[1].format(1, FsKind::Ext4, None).unwrap();
+        let mut old = before(&draft);
+        old[1].table.partitions[0].size -= 2048;
+        let runner =
+            sees(fixed(0), &before(&draft)).only_drop(&kernel_view("/dev/vdb").to_string());
+        let runner = formats(geometry(runner, &old[1..]), 0);
+        let error = run(&runner, &draft).unwrap_err();
+        assert_eq!(
+            error,
+            ApplyError::StaleKernel {
+                path: "/dev/vdb".into(),
+                written: vec![]
+            }
+        );
+        assert!(!error.can_restore());
+        assert!(runner.lines().iter().all(|c| !writes(c)));
+    }
+    #[test]
+    fn nothing_is_written_when_something_is_in_use() {
+        // the first disk is fine; the second got mounted after it was shown
+        for whole in [false, true] {
+            let draft = two_tables();
+            let mut now = before(&draft);
+            if whole {
+                now[1].in_use = Some("md0".into());
+            } else {
+                now[1].table.partitions[0].in_use = Some("/run/media/x".into());
+            }
+            let runner = sees(fixed(0), &now);
+            let node = if whole { "/dev/vdb" } else { "/dev/vdb1" };
+            assert!(
+                matches!(run(&runner, &draft), Err(ApplyError::InUse { node: n, .. }) if n == node)
+            );
+            assert!(runner.lines().iter().all(|c| !writes(c)));
+        }
+        // a kept partition of a disk that does not change may stay mounted
+        let draft = virtual_ready();
+        let mut now = before(&draft);
+        now[1].table.partitions[0].in_use = Some("/home".into());
+        let runner = happy(&draft)
+            .only_drop(&lsblk().to_string())
+            .only_drop("sfdisk --json /dev/vdb");
+        let mut later = after(&draft);
+        later[1].table.partitions[0].in_use = Some("/home".into());
+        let runner = sees(sees(runner, &now), &later);
+        run(&runner, &draft).unwrap();
+    }
+    #[test]
+    fn restore_writes_only_what_changed() {
+        let backup = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(backup.path(), "dump of /dev/vda\n").unwrap();
+        let same = fixed(0);
+        restore(&same, "/dev/vda", backup.path()).unwrap();
+        assert!(same.lines().iter().all(|c| !writes(c)));
+
+        let dump = "sfdisk --dump /dev/vda";
+        let base = || fixed(0).only_drop(dump).on(dump, 0, "changed\n", "");
+        let changed = tables(base(), "/dev/vda", 0, 0).on(dump, 0, "dump of /dev/vda\n", "");
+        restore(&changed, "/dev/vda", backup.path()).unwrap();
+        assert!(changed.lines().iter().any(|c| writes(c)));
+        let useless = tables(base(), "/dev/vda", 0, 0);
+        assert!(restore(&useless, "/dev/vda", backup.path()).is_err());
     }
 }

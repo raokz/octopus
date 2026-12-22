@@ -153,6 +153,12 @@ pub mod fake {
             self
         }
 
+        /// Forgets the answers to one command.
+        pub fn only_drop(self, line: &str) -> Self {
+            self.answers.lock().unwrap().remove(line);
+            self
+        }
+
         /// Forgets every answer but this one, so the rest comes from the fallback.
         pub fn only(self, line: &str) -> Self {
             self.answers

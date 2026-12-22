@@ -6,6 +6,12 @@ pub const TYPE_ESP: &str = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B";
 pub const TYPE_LINUX: &str = "0FC63DAF-8483-4772-8E79-3D69D8477DE4";
 pub const TYPE_SWAP: &str = "0657FD6D-A4AB-43C4-84E5-0933C84B4F4F";
 
+/// Other types that already mean "Linux": /, for x86-64, and /home.
+pub const TYPES_LINUX_FOLDER: [&str; 2] = [
+    "4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709",
+    "933AC7E1-2EB4-4F13-B844-0E14E2AEF915",
+];
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FsKind {
     Btrfs,
@@ -69,6 +75,15 @@ pub struct Partition {
     pub fs: Option<FsKind>,
     pub label: Option<String>,
     pub lock: Option<LockReason>,
+    /// Where it is mounted, "[SWAP]", or the device that sits on top of it.
+    pub in_use: Option<String>,
+}
+
+/// A filesystem, or something else, that fills a disk without partitions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Content {
+    pub fs: FsKind,
+    pub label: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,6 +104,9 @@ pub struct Disk {
     pub kind: DiskKind,
     pub removable: bool,
     pub health: Health,
+    pub content: Option<Content>,
+    /// The disk itself, not one of its partitions. Same as in `Partition`.
+    pub in_use: Option<String>,
     pub table: Table,
 }
 

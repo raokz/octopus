@@ -12,7 +12,7 @@ use octopus_core::draft::{Draft, NewPart};
 use octopus_core::fixtures::new_part;
 use octopus_core::ops::operations;
 use octopus_core::size::{GIB, SizeSpec};
-use octopus_system::apply::{Applied, apply, restore};
+use octopus_system::apply::{Applied, ApplyError, apply, restore};
 use octopus_system::peek::{detect_locks, peek};
 use octopus_system::probe::probe;
 use octopus_system::runner::RealRunner;
@@ -52,7 +52,12 @@ fn require_vm() {
 fn mounted(node: &str, options: &str, f: impl FnOnce(&Path)) {
     let dir = PathBuf::from("/tmp/mounted");
     fs::create_dir_all(&dir).unwrap();
-    sh("mount", &["-o", options, node, dir.to_str().unwrap()]);
+    // `mount` can guess from an outdated cache right after a format
+    let fs = blkid(node, "TYPE").replace("ntfs", "ntfs3");
+    sh(
+        "mount",
+        &["-t", &fs, "-o", options, node, dir.to_str().unwrap()],
+    );
     f(&dir);
     sh("umount", &[dir.to_str().unwrap()]);
 }
@@ -166,9 +171,13 @@ fn create(draft: &mut Draft, disk: usize, new: NewPart) {
 }
 
 fn run(draft: &Draft) -> Applied {
+    try_run(draft).unwrap()
+}
+
+fn try_run(draft: &Draft) -> Result<Applied, ApplyError> {
     let expected: Vec<_> = draft.disks.iter().map(|d| d.disk.clone()).collect();
     let dir = Path::new("/tmp/backups");
-    apply(&RealRunner, &expected, &operations(draft), dir, &mut |_| {}).unwrap()
+    apply(&RealRunner, &expected, &operations(draft), dir, &mut |_| {})
 }
 
 #[test]
@@ -340,4 +349,51 @@ fn a_new_table_replaces_the_old_one() {
     assert_ne!(disks[1].table.label_id, draft.disks[1].disk.table.label_id);
     assert_ne!(blkid("/dev/vdb1", "UUID"), old);
     assert_eq!(hashes(&KEPT[..4]), windows);
+}
+
+#[test]
+#[ignore = "runs only inside vm/run.sh"]
+fn nothing_changes_while_something_is_mounted() {
+    prepare();
+    let mut draft = Draft::from_disks(read_disks());
+    create(
+        &mut draft,
+        0,
+        new_part(SizeSpec::Rest, FsKind::Btrfs, Some("/")),
+    );
+    draft.disks[1].format(1, FsKind::Ext4, None).unwrap();
+    let dumps = || ["/dev/vda", "/dev/vdb"].map(|disk| sh("sfdisk", &["--dump", disk]));
+    let before = (hashes(&KEPT), dumps());
+    // read-only, or the mount itself would change it
+    mounted("/dev/vdb1", "ro,noload", |_| {
+        let error = try_run(&draft).unwrap_err();
+        assert!(matches!(error, ApplyError::InUse { node, .. } if node == "/dev/vdb1"));
+        assert!(read_disks()[1].table.partitions[0].in_use.is_some());
+    });
+    assert_eq!((hashes(&KEPT), dumps()), before);
+    run(&draft);
+}
+
+#[test]
+#[ignore = "runs only inside vm/run.sh"]
+fn formats_only_where_the_kernel_agrees() {
+    require_vm();
+    table("/dev/vdc", "label: gpt\nsize=1GiB\nsize=1GiB\n");
+    let mut draft = Draft::from_disks(read_disks());
+    draft.disks[2].format(1, FsKind::Ext4, None).unwrap();
+    // The kernel believes that partition 1 is smaller, and an open partition
+    // keeps it from reading the table again.
+    let stale = || sh("resizepart", &["/dev/vdc", "1", "1048576"]);
+    stale();
+    let open = fs::File::open("/dev/vdc2").unwrap();
+    let before = hash("/dev/vdc1");
+    let error = try_run(&draft).unwrap_err();
+    assert!(matches!(error, ApplyError::StaleKernel { written, .. } if written.is_empty()));
+    assert_eq!(hash("/dev/vdc1"), before);
+    drop(open);
+    run(&draft);
+    assert_eq!(
+        sh("blockdev", &["--getsize64", "/dev/vdc1"]).trim(),
+        "1073741824"
+    );
 }
