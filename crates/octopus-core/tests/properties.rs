@@ -11,7 +11,7 @@ use proptest::prelude::*;
 #[derive(Clone, Debug)]
 enum Edit {
     Create(usize, SizeSpec, FsKind),
-    EditNew(u32, SizeSpec, FsKind),
+    Resize(u32, SizeSpec, FsKind),
     Delete(u32),
     Format(u32, FsKind),
     Keep(u32),
@@ -40,7 +40,7 @@ fn edit() -> impl Strategy<Value = Edit> {
     let number = 1..20_u32;
     prop_oneof![
         6 => (0..5_usize, size(), fs()).prop_map(|(i, s, f)| Edit::Create(i, s, f)),
-        3 => (number.clone(), size(), fs()).prop_map(|(n, s, f)| Edit::EditNew(n, s, f)),
+        3 => (number.clone(), size(), fs()).prop_map(|(n, s, f)| Edit::Resize(n, s, f)),
         3 => number.clone().prop_map(Edit::Delete),
         2 => (number.clone(), fs()).prop_map(|(n, f)| Edit::Format(n, f)),
         1 => number.clone().prop_map(Edit::Keep),
@@ -96,7 +96,7 @@ fn apply_all(disk: Disk, edits: Vec<Edit>) -> DiskDraft {
                 Some(gap) => d.create(&gap, new_part(size, fs, None)).map(drop),
                 None => Ok(()),
             },
-            Edit::EditNew(n, size, fs) => d.edit_new(n, new_part(size, fs, None)),
+            Edit::Resize(n, size, fs) => d.edit_new(n, new_part(size, fs, None)),
             Edit::Delete(n) => d.delete(n),
             Edit::Format(n, fs) => d.format(n, fs, None),
             Edit::Keep(n) => d.keep(n),
