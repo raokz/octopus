@@ -1,6 +1,6 @@
 # Octopus, etapa 2: instalación. Plan de implementación
 
-> **Estado:** esperando la aprobación del usuario. Nada de esto está programado.
+> **Estado:** aprobado por el usuario el 22/12/2026, en su versión mínima y con ejecución directa.
 >
 > **Para quien lo ejecute:** SUB-SKILL REQUERIDA: `superpowers:executing-plans`. Los pasos usan casillas (`- [ ]`).
 
