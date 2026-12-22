@@ -120,6 +120,7 @@ pub mod fake {
     pub struct FakeRunner {
         answers: Mutex<HashMap<String, VecDeque<Result<Output, RunError>>>>,
         calls: Mutex<Vec<Cmd>>,
+        fallback: Option<Box<FakeRunner>>,
     }
 
     impl FakeRunner {
@@ -132,6 +133,12 @@ pub mod fake {
                     stderr: stderr.into(),
                 }),
             )
+        }
+
+        /// Answers of another script, for commands this one does not know.
+        pub fn fallback(mut self, other: FakeRunner) -> Self {
+            self.fallback = Some(Box::new(other));
+            self
         }
 
         pub fn missing(self, line: &str) -> Self {
@@ -161,6 +168,9 @@ pub mod fake {
             let mut answers = self.answers.lock().unwrap();
             let line = cmd.to_string();
             let Some(queue) = answers.get_mut(&line) else {
+                if let Some(other) = &self.fallback {
+                    return other.run(cmd);
+                }
                 panic!("no answer for: {line}");
             };
             if queue.len() > 1 {

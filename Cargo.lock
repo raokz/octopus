@@ -247,6 +247,7 @@ dependencies = [
  "octopus-core",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
 ]
 

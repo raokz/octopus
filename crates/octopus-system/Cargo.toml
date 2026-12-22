@@ -13,6 +13,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 octopus-core = { workspace = true, features = ["fixtures"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true
