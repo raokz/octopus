@@ -1,0 +1,19 @@
+[package]
+name = "octopus"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+clap.workspace = true
+crossterm.workspace = true
+octopus-core = { workspace = true, features = ["fixtures"] }
+octopus-system.workspace = true
+ratatui.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+
+[lints]
+workspace = true

@@ -1,6 +1,6 @@
 # Octopus, etapa 1: discos. Plan de implementación
 
-> **Estado:** aprobado por el usuario el 22/12/2026, con ejecución directa. No empezó.
+> **Estado:** aprobado por el usuario el 22/12/2026, con ejecución directa. Terminado el mismo día en la rama `stage-1-disks`, en Arch sobre WSL2. Falta el control en la PC con `--dry-run`, desde CachyOS. Resultados: `docs/stage-1-results.md`.
 >
 > **Para quien lo ejecute:** SUB-SKILL REQUERIDA: `superpowers:executing-plans`. Los pasos usan casillas (`- [ ]`).
 
@@ -14,7 +14,7 @@
 
 ## Restricciones generales
 
-- Se ejecuta en Linux (CachyOS), en `~/octopus`, rama `stage-1-disks`. No en Windows.
+- Se ejecuta en Linux (CachyOS, o Arch en WSL2), en `~/octopus`, rama `stage-1-disks`. No en Windows.
 - Todo el código en inglés: identificadores, comentarios, errores internos y commits. Los textos de la pantalla van en español, todos en `crates/octopus/src/text.rs`.
 - `octopus-core` no lee archivos, no lanza procesos y no depende de `octopus-system`.
 - Los comandos se lanzan con argumentos separados. Nunca `sh -c`.
@@ -73,7 +73,7 @@ pub fn format_size(bytes: u64) -> String;
 - [ ] **Paso 1: herramientas y repositorio**
 
 ```bash
-sudo pacman -S --needed rustup just smartmontools dosfstools ntfs-3g xfsprogs btrfs-progs qemu-base virtiofsd virtme-ng
+sudo pacman -S --needed rustup just smartmontools dosfstools ntfs-3g ntfsprogs xfsprogs btrfs-progs qemu-base virtiofsd virtme-ng
 rustup toolchain install 1.100.1
 git clone https://github.com/raokz/octopus.git ~/octopus && cd ~/octopus
 git switch -c stage-1-disks

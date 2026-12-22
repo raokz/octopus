@@ -1,0 +1,14 @@
+name: test
+on: push
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo fmt --check
+      - run: cargo test --workspace
