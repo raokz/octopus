@@ -1,0 +1,20 @@
+{
+  "partitiontable": {
+    "label": "gpt",
+    "id": "22222222-2222-4222-8222-222222222222",
+    "device": "/dev/sda",
+    "unit": "sectors",
+    "firstlba": 34,
+    "lastlba": 1953525134,
+    "sectorsize": 512,
+    "partitions": [
+      {
+        "node": "/dev/sda1",
+        "start": 2048,
+        "size": 1953521664,
+        "type": "0FC63DAF-8483-4772-8E79-3D69D8477DE4",
+        "uuid": "00000000-0000-4000-8000-000000000001"
+      }
+    ]
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "blockdevices": [
+    {
+      "name": "sdb1",
+      "path": "/dev/sdb1",
+      "type": "part",
+      "children": [
+        {
+          "name": "sdb",
+          "path": "/dev/sdb",
+          "type": "disk"
+        }
+      ]
+    }
+  ]
+}
