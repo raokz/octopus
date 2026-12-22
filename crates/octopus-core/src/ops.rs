@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use serde::{Deserialize, Serialize};
 
-use crate::disk::{DiskId, FsKind};
+use crate::disk::{DiskId, FsKind, Partition};
 use crate::draft::{Action, DiskDraft, Draft};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -14,6 +14,8 @@ pub enum Operation {
         path: String,
         script: String,
         new_table: bool,
+        /// The whole table as it has to be once written.
+        partitions: Vec<Partition>,
     },
     /// `path` is the disk, here and in `Format`.
     WipeSignatures { path: String, number: u32 },
@@ -36,6 +38,7 @@ pub fn operations(draft: &Draft) -> Vec<Operation> {
             path: d.disk.path.clone(),
             script: table_script(d),
             new_table: d.new_table,
+            partitions: d.parts.iter().map(|p| p.part.clone()).collect(),
         });
     let formats = draft.disks.iter().flat_map(|d| {
         d.parts

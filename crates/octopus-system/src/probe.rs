@@ -74,7 +74,7 @@ struct SfdiskPartition {
     attrs: Option<String>,
 }
 
-fn lsblk() -> Cmd {
+pub(crate) fn lsblk() -> Cmd {
     Cmd::new(
         "lsblk",
         &[

@@ -153,6 +153,15 @@ pub mod fake {
             self
         }
 
+        /// Forgets every answer but this one, so the rest comes from the fallback.
+        pub fn only(self, line: &str) -> Self {
+            self.answers
+                .lock()
+                .unwrap()
+                .retain(|known, _| known == line);
+            self
+        }
+
         pub fn calls(&self) -> Vec<Cmd> {
             self.calls.lock().unwrap().clone()
         }
