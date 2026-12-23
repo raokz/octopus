@@ -5,7 +5,7 @@ Instalador en la terminal de un Arch mínimo con los repositorios de CachyOS. Ru
 - Diseño: `docs/superpowers/specs/2026-12-22-octopus-design.md`
 - Plan de la etapa 1: `docs/superpowers/plans/2026-12-22-octopus-etapa-1-discos.md`
 - Plan de la etapa 2, aprobado el 22/12/2026 con ejecución directa: `docs/superpowers/plans/2026-12-22-octopus-etapa-2-instalacion.md`
-- Plan de la etapa 3, a la espera de aprobación: `docs/superpowers/plans/2026-12-22-octopus-etapa-3-comando.md`
+- Plan de la etapa 3, aprobado el 22/12/2026 con ejecución directa: `docs/superpowers/plans/2026-12-22-octopus-etapa-3-comando.md`
 - Resultados de la etapa 1: `docs/stage-1-results.md`
 - Resultados de la etapa 2 y lo que falta antes de escribir en discos reales: `docs/stage-2-results.md`
 

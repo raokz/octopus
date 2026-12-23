@@ -1,6 +1,6 @@
 # Octopus, etapa 3: el comando. Plan de implementación
 
-> **Estado:** a la espera de la aprobación del usuario.
+> **Estado:** aprobado por el usuario el 22/12/2026, con ejecución directa.
 >
 > **Para quien lo ejecute:** SUB-SKILL REQUERIDA: `superpowers:executing-plans` o `superpowers:subagent-driven-development`. Los pasos usan casillas (`- [ ]`).
 
