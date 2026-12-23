@@ -98,6 +98,7 @@ impl Installation {
             }
             Event::Finished(_) => return,
             Event::Line(line) => line,
+            Event::Again => text::AGAIN.into(),
             Event::Disk(progress) => {
                 let line = text::progress(&progress);
                 match progress {

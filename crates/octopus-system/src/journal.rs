@@ -131,6 +131,7 @@ impl Journal {
     fn note(&mut self, event: &Event) {
         match event {
             Event::Line(text) => self.line(&format!("  {text}")),
+            Event::Again => self.line("the download failed, trying again"),
             Event::Disk(Progress::BackedUp(backup)) => {
                 self.update(|saved| saved.backups.push(backup.clone()));
             }
@@ -233,6 +234,7 @@ pub fn install(
     };
     let ctx = &Context {
         runner: &runner,
+        stop,
         ..*ctx
     };
     let mut tell = |event: Event| {

@@ -66,8 +66,11 @@ fn lines<'a>(app: &App, width: u16) -> Vec<Line<'a>> {
         _ if installation.show_log => log(),
         State::Running => log(),
         State::Stopped(error) => {
-            let what = Line::styled(text::step_error(error), app.theme.lost);
-            let mut lines = vec![what, Line::default()];
+            let what = text::step_error(error);
+            let what = what
+                .lines()
+                .map(|l| Line::styled(l.to_string(), app.theme.lost));
+            let mut lines: Vec<Line> = what.chain([Line::default()]).collect();
             lines.push(Line::raw(text::what_was_written(installation)));
             restore_lines(app, installation, &mut lines);
             lines

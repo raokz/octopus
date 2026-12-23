@@ -46,6 +46,9 @@ const LISTS_DIR: &str = "/run/octopus/lists";
 /// Where the new system is mounted.
 const TARGET: &str = "/mnt";
 
+/// A server that was just updated needs a moment.
+const RETRY_WAIT: Duration = Duration::from_secs(10);
+
 /// Held while a partition is open to look inside: there is one place to mount
 /// them, and the program must not end in the middle.
 static LOOKING: Mutex<()> = Mutex::new(());
@@ -415,6 +418,8 @@ impl Session {
                 sources: &sources,
                 target: Path::new(TARGET),
                 state: Path::new(STATE),
+                retry_wait: RETRY_WAIT,
+                stop: &stop,
             };
             let mut tell = |event| send(Msg::Installing(event));
             let outcome = install(&context, from, &mut hold(&journal), &stop, &mut tell);

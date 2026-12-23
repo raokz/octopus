@@ -9,11 +9,13 @@ use octopus_system::apply::{ApplyError, Progress};
 use octopus_system::machine::Machine;
 use octopus_system::peek::PeekError;
 use octopus_system::preflight::PreflightError;
+use octopus_system::runner::RunError;
 use octopus_system::steps::{Step, StepError};
 
 use crate::app::Restore;
 use crate::installing::Installation;
 
+pub const AGAIN: &str = "Falló una descarga. En unos segundos se prueba de nuevo.";
 pub const UNKNOWN_STICK: &str = "No sé desde qué pendrive arrancaste: fijate de no elegirlo.";
 
 /// Cuts or pads to an exact width.
@@ -332,6 +334,9 @@ pub fn password_error(error: PasswordError) -> &'static str {
 pub fn preflight_error(error: &PreflightError) -> String {
     match error {
         PreflightError::Offline => "No hay internet.".into(),
+        PreflightError::Keys(reason) => {
+            format!("Las llaves de pacman de esta ISO no están listas: {reason}")
+        }
         PreflightError::Servers(reason) => format!("Los servidores no responden: {reason}"),
         PreflightError::MissingPackages(names) => {
             format!(
@@ -388,10 +393,54 @@ pub fn check(label: &str) -> &str {
     }
 }
 
+/// Only what went wrong: it comes mixed with how each download was going.
+fn pacman_errors(said: &str) -> Option<String> {
+    const SHOWN: usize = 8;
+    let mark = "error: ";
+    let mut found: Vec<&str> = Vec::new();
+    for line in said.lines() {
+        let starts = line.match_indices(mark).map(|(at, _)| at);
+        // "The requested URL returned error: 404" is not another one
+        let mut starts = starts.filter(|at| !line[..*at].ends_with("returned "));
+        let mut next = starts.next();
+        while let Some(start) = next {
+            next = starts.next();
+            let text = &line[start + mark.len()..next.unwrap_or(line.len())];
+            let text = text.split("warning: ").next().unwrap_or(text).trim();
+            if !found.contains(&text) {
+                found.push(text);
+            }
+        }
+    }
+    let last = *found.last()?;
+    let mut text = "No se pudieron instalar los paquetes:".to_string();
+    let shown = if found.len() > SHOWN {
+        SHOWN - 1
+    } else {
+        found.len() - 1
+    };
+    for error in &found[..shown] {
+        text += &format!("\n• {error}");
+    }
+    let hidden = found.len() - 1 - shown;
+    if hidden > 0 {
+        text += &format!("\n  … y {hidden} más");
+    }
+    text += &format!("\n• {last}");
+    let signs = ["PGP signature", "unknown trust", "marginal trust"];
+    if signs.iter().any(|sign| said.contains(sign)) {
+        text += "\nPuede que la ISO sea vieja y no conozca las llaves nuevas: bajá la actual de cachyos.org.";
+    }
+    Some(text)
+}
+
 pub fn step_error(error: &StepError) -> String {
     match error {
         StepError::NotVirtual => apply_error(&ApplyError::NotVirtual),
         StepError::Disk(error) => apply_error(error),
+        StepError::Run(RunError::Failed { cmd, stderr, .. }) if cmd.starts_with("pacstrap ") => {
+            pacman_errors(stderr).unwrap_or_else(|| error.to_string())
+        }
         StepError::Run(error) => error.to_string(),
         StepError::Io { path, reason } => format!("No se pudo escribir {path}: {reason}"),
         StepError::Unexpected(reason) => reason.clone(),
@@ -463,5 +512,46 @@ mod tests {
             let all = letters("  BORRAR  3  “una etiqueta larguísima”  Windows");
             assert_eq!(letters(&lines.concat()), all);
         }
+    }
+
+    const PACMAN: &str = ":: Retrieving packages...\n attr-2.6.0-1.1-x86_64_v4 downloading...error: failed retrieving file 'glibc-2.44-2-x86_64_v4.pkg.tar.zst' from cdn77.cachyos.org : The requested URL returned error: 404error: failed retrieving file 'libgcc-16-2.pkg.tar.zst' from cdn77.cachyos.org : The requested URL returned error: 404warning: too many errors from cdn77.cachyos.org, skipping for the remainder of this transaction\n pipewire-1:1.6.12-1-x86_64 downloading...\nerror: failed to commit transaction (failed to retrieve some files)\nErrors occurred, no packages were upgraded.\n==> ERROR: Failed to install packages to new root";
+    fn stopped(program: &str, stderr: &str) -> StepError {
+        StepError::Run(RunError::Failed {
+            cmd: format!("{program} -K /mnt base"),
+            status: 1,
+            stderr: stderr.into(),
+        })
+    }
+
+    #[test]
+    fn only_the_errors_of_pacman_are_shown() {
+        assert_eq!(
+            step_error(&stopped("pacstrap", PACMAN)),
+            "No se pudieron instalar los paquetes:\n\
+             • failed retrieving file 'glibc-2.44-2-x86_64_v4.pkg.tar.zst' from cdn77.cachyos.org : The requested URL returned error: 404\n\
+             • failed retrieving file 'libgcc-16-2.pkg.tar.zst' from cdn77.cachyos.org : The requested URL returned error: 404\n\
+             • failed to commit transaction (failed to retrieve some files)"
+        );
+        // nothing to pick: all of it
+        assert!(step_error(&stopped("pacstrap", "Killed")).contains("Killed"));
+        assert!(step_error(&stopped("mount", "error: x")).starts_with("mount -K"));
+        // a server that is down could fill the screen
+        let many: String = (0..300).map(|n| format!("error: package {n}\n")).collect();
+        let text = step_error(&stopped("pacstrap", &many));
+        assert_eq!(text.lines().count(), 10);
+        assert!(text.contains("… y 292 más\n• package 299"), "{text}");
+    }
+    #[test]
+    fn an_old_iso_is_explained() {
+        for error in [
+            "error: glibc: signature from \"A <a@b.c>\" is unknown trust\n",
+            "error: failed to commit transaction (invalid or corrupted package (PGP signature))\n",
+        ] {
+            let text = step_error(&stopped("pacstrap", error));
+            assert!(text.contains("bajá la actual de cachyos.org"), "{text}");
+        }
+        let damaged =
+            "error: failed to commit transaction (invalid or corrupted package (checksum))\n";
+        assert!(!step_error(&stopped("pacstrap", damaged)).contains("bajá la actual"));
     }
 }

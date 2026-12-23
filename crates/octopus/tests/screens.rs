@@ -1190,3 +1190,19 @@ fn the_disks_screen_says_when_the_stick_is_unknown() {
     a.update(Msg::Rescanned(Ok(probe)));
     assert!(!flat(&a).contains(say));
 }
+
+#[test]
+fn each_error_of_pacman_has_its_line() {
+    let mut a = installing(ready());
+    let error = StepError::Run(RunError::Failed {
+        cmd: "pacstrap -K /mnt".into(),
+        status: 1,
+        stderr: "error: one\nx downloading...\nerror: two".into(),
+    });
+    let step = Step::Base;
+    a.update(Msg::Ended(Outcome::Stopped { step, error }));
+    let text = render(&a, 80, 24);
+    let line = |word: &str| text.lines().position(|l| l.contains(word)).unwrap();
+    assert_eq!(line("• two"), line("• one") + 1, "{text}");
+    assert!(!text.contains("downloading"));
+}

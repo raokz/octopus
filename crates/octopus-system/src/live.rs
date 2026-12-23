@@ -57,6 +57,17 @@ pub fn boot_disks(runner: &dyn CommandRunner) -> Result<BootDisks, RunError> {
     })
 }
 
+/// The live system prepares the keys of `pacman` while the desktop is already
+/// open. Asking to start what is starting waits until it ends.
+pub fn keys_ready(runner: &dyn CommandRunner) -> Result<(), RunError> {
+    let unit = "pacman-init.service";
+    if runner.run(&Cmd::new("systemctl", &["cat", unit]))?.status != 0 {
+        return Ok(());
+    }
+    let start = Cmd::new("systemctl", &["start", unit]);
+    runner.check(&start).map(drop)
+}
+
 fn source_of(runner: &dyn CommandRunner, folder: &str) -> Result<Option<String>, RunError> {
     let options = ["--noheadings", "--output", "SOURCE", folder];
     let found = runner.run(&Cmd::new("findmnt", &options))?;
