@@ -25,6 +25,7 @@ use octopus_core::ops::partition_node;
 use octopus_core::plan::InstallPlan;
 use octopus_system::apply::restore;
 use octopus_system::journal::{Journal, KeepAwake, Outcome, claim, install};
+use octopus_system::live::{is_virtual_machine, missing_tools};
 use octopus_system::machine::{live_keyboard, read_machine, timezones};
 use octopus_system::peek::{
     HomeFolder, PeekError, detect_locks, list_subvolumes, peek, read_homes, release,
@@ -85,11 +86,18 @@ fn start(args: Args) -> Result<(), String> {
     if !args.demo && !is_root() {
         return Err("hay que abrirlo con sudo. Para ver un ejemplo sin discos: --demo".into());
     }
-    let mode = match (args.demo, args.dry_run) {
-        (true, _) => Mode::Demo,
-        (_, true) => Mode::DryRun,
-        _ => Mode::Real,
-    };
+    let mut virtual_machine = false;
+    if !args.demo {
+        let missing = missing_tools(&std::env::var_os("PATH").unwrap_or_default());
+        if !missing.is_empty() {
+            let missing = missing.join(", ");
+            return Err(format!(
+                "faltan programas en este sistema: {missing}. ¿Es la ISO oficial de CachyOS?"
+            ));
+        }
+        virtual_machine = is_virtual_machine(&RealRunner);
+    }
+    let mode = Mode::choose(args.demo, args.dry_run, virtual_machine);
     let mut session = Session::new(mode)?;
     let mut app = session.open()?;
     app.set_mode(mode);

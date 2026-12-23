@@ -305,6 +305,43 @@ fn nothing_is_applied_when_only_trying() {
     assert!(render(&a, 80, 24).contains("no escribe"));
 }
 #[test]
+fn a_real_computer_never_gets_to_install() {
+    let mut a = at_summary(ready());
+    a.set_mode(Mode::choose(false, false, false));
+    assert_eq!(keys(&mut a, "INSTALAR<Enter>"), Some(Effect::Check));
+    assert_eq!(a.update(Msg::Checked(Ok(packages()))), None);
+    assert_eq!(a.screen(), Screen::Summary);
+    let text = render(&a, 80, 24);
+    assert!(
+        text.contains("instala solo en máquinas virtuales"),
+        "{text}"
+    );
+}
+#[test]
+fn the_mode_depends_on_the_computer() {
+    assert_eq!(Mode::choose(false, false, true), Mode::Real);
+    assert_eq!(Mode::choose(false, false, false), Mode::Preview);
+    assert_eq!(Mode::choose(false, true, true), Mode::DryRun);
+    assert_eq!(Mode::choose(false, true, false), Mode::DryRun);
+    assert_eq!(Mode::choose(true, false, false), Mode::Demo);
+}
+#[test]
+fn the_first_screen_says_that_it_is_a_preview() {
+    let mut a = first(Setup::example());
+    let flat = |a: &App| {
+        let text = render(a, 80, 24).replace('│', " ");
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let say = "Por ahora Octopus instala solo en máquinas virtuales. Acá podés ver tus discos y comprobar todo.";
+    assert!(!flat(&a).contains(say));
+    a.set_mode(Mode::Preview);
+    assert!(flat(&a).contains(say), "{}", flat(&a));
+    assert!(flat(&a).contains("prueba, no escribe nada"));
+    // also with the list of time zones open
+    keys(&mut a, "<Down><Down>");
+    assert!(flat(&a).contains(say), "{}", flat(&a));
+}
+#[test]
 fn deleted_partitions_are_named_in_the_summary() {
     let mut draft = ready();
     draft.disks[0].disk.table.partitions[3].label = Some("Recovery".into());

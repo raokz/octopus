@@ -1,5 +1,10 @@
 //! What is particular to running from an installation medium.
 
+use std::ffi::OsStr;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+
 use crate::probe::{Device, Lsblk, json};
 use crate::runner::{Cmd, CommandRunner, RunError};
 
@@ -57,6 +62,54 @@ pub fn boot_disks(runner: &dyn CommandRunner) -> Result<BootDisks, RunError> {
     })
 }
 
+/// Every program that runs outside of the new system.
+pub const TOOLS: &[&str] = &[
+    "arch-chroot",
+    "blkid",
+    "blockdev",
+    "btrfs",
+    "cat",
+    "curl",
+    "date",
+    "dd",
+    "df",
+    "efibootmgr",
+    "findmnt",
+    "localectl",
+    "lsblk",
+    "mkfs.btrfs",
+    "mkfs.ext4",
+    "mkfs.fat",
+    "mkfs.xfs",
+    "mkswap",
+    "mount",
+    "pacman",
+    "pacman-key",
+    "pacstrap",
+    "pkill",
+    "sfdisk",
+    "smartctl",
+    "sync",
+    "systemctl",
+    "systemd-detect-virt",
+    "systemd-inhibit",
+    "timedatectl",
+    "udevadm",
+    "umount",
+    "wipefs",
+];
+
+/// The ones that are in no folder of `path`, which is like `$PATH`.
+pub fn missing_tools(path: &OsStr) -> Vec<&'static str> {
+    let folders: Vec<PathBuf> = std::env::split_paths(path).collect();
+    let can_run = |file: PathBuf| {
+        let found = fs::metadata(file);
+        found.is_ok_and(|f| f.is_file() && f.permissions().mode() & 0o111 != 0)
+    };
+    let missing = |tool: &&&str| !folders.iter().any(|folder| can_run(folder.join(tool)));
+    TOOLS.iter().filter(missing).copied().collect()
+}
+
 /// The live system prepares the keys of `pacman` while the desktop is already
 /// open. Asking to start what is starting waits until it ends.
 pub fn keys_ready(runner: &dyn CommandRunner) -> Result<(), RunError> {
@@ -66,6 +119,11 @@ pub fn keys_ready(runner: &dyn CommandRunner) -> Result<(), RunError> {
     }
     let start = Cmd::new("systemctl", &["start", unit]);
     runner.check(&start).map(drop)
+}
+
+pub fn is_virtual_machine(runner: &dyn CommandRunner) -> bool {
+    let detect = Cmd::new("systemd-detect-virt", &["--vm"]);
+    runner.check(&detect).is_ok()
 }
 
 fn source_of(runner: &dyn CommandRunner, folder: &str) -> Result<Option<String>, RunError> {
@@ -125,6 +183,8 @@ fn name(word: &str) -> Option<Name> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use crate::runner::fake::FakeRunner;
 
@@ -259,5 +319,70 @@ mod tests {
                 unknown: true
             }
         );
+    }
+
+    /// The names given to `Cmd::new` and the like, without the tests.
+    fn programs_in(source: &str) -> Vec<String> {
+        let code = source.split("#[cfg(test)]").next().unwrap();
+        let after = |mark: &'static str| code.split(mark).skip(1);
+        let quoted = after("Command::new(")
+            .chain(after("Cmd::new("))
+            .filter_map(|rest| {
+                let name = rest.trim_start().strip_prefix('"')?.split('"').next()?;
+                Some(name.to_string())
+            });
+        quoted.collect()
+    }
+    #[test]
+    fn the_list_of_tools_is_complete() {
+        let mut folders = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        let mut used: Vec<String> = vec![];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if !path.ends_with("tests.rs") {
+                    used.extend(programs_in(&fs::read_to_string(path).unwrap()));
+                }
+            }
+        }
+        // written in another way: by file system, and what `pacstrap` needs
+        let others = [
+            "mkfs.fat",
+            "mkfs.btrfs",
+            "mkfs.ext4",
+            "mkfs.xfs",
+            "mkswap",
+            "pacman-key",
+        ];
+        used.extend(others.map(String::from));
+        used.sort();
+        used.dedup();
+        for known in ["arch-chroot", "systemd-inhibit", "sfdisk", "pkill"] {
+            assert!(used.iter().any(|tool| tool == known), "{known}");
+        }
+        let mut listed = TOOLS.to_vec();
+        listed.sort();
+        assert_eq!(listed, used);
+    }
+    #[test]
+    fn a_missing_tool_is_named() {
+        let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let put = |folder: &Path, tool: &str, mode: u32| {
+            let file = folder.join(tool);
+            fs::write(&file, "").unwrap();
+            fs::set_permissions(file, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        for (n, tool) in TOOLS.iter().enumerate() {
+            let folder = if n % 2 == 0 { &one } else { &two };
+            match *tool {
+                "smartctl" => {}
+                "wipefs" => put(folder.path(), tool, 0o644), // it cannot be run
+                _ => put(folder.path(), tool, 0o755),
+            }
+        }
+        let path = std::env::join_paths([one.path(), two.path()]).unwrap();
+        assert_eq!(missing_tools(&path), ["smartctl", "wipefs"]);
     }
 }

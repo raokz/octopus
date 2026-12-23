@@ -13,6 +13,7 @@ use octopus_core::size::MIB;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::live::is_virtual_machine;
 use crate::probe::probe;
 use crate::runner::{Cmd, CommandRunner, RunError};
 
@@ -249,11 +250,6 @@ pub(crate) fn guard(runner: &dyn CommandRunner, ops: &[Operation]) -> Result<(),
         return Ok(());
     }
     Err(ApplyError::NotVirtual)
-}
-
-fn is_virtual_machine(runner: &dyn CommandRunner) -> bool {
-    let detect = Cmd::new("systemd-detect-virt", &["--vm"]);
-    runner.check(&detect).is_ok()
 }
 
 fn is_virtual_disk(path: &str) -> bool {

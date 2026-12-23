@@ -4,7 +4,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::page::Page;
-use crate::app::App;
+use crate::app::{App, Mode};
 use crate::text;
 use crate::wizard::{KEYBOARD, LANGUAGE, TIMEZONE, TRIAL};
 
@@ -72,7 +72,11 @@ pub fn page(app: &App) -> Page<'_> {
     let trial = format!("{}{}", wizard.trial, cursor(TRIAL));
     lines.push(row(TRIAL, "Probar el teclado", trial));
 
-    let mut notes: Vec<Line> = keyboard_note(app).into_iter().collect();
+    let mut notes = Vec::new();
+    if app.mode == Mode::Preview {
+        notes.push(Line::styled(text::PREVIEW, app.theme.created));
+    }
+    notes.extend(keyboard_note(app));
     for warning in text::machine_warnings(&app.setup.machine) {
         notes.push(Line::styled(warning, app.theme.created));
     }

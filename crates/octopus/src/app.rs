@@ -136,8 +136,21 @@ pub enum Mode {
     Real,
     /// Real disks, but it stops after the checks.
     DryRun,
+    /// The same, because it does not install on a real computer yet.
+    Preview,
     /// Nothing is real.
     Demo,
+}
+
+impl Mode {
+    pub fn choose(demo: bool, dry_run: bool, virtual_machine: bool) -> Self {
+        match (demo, dry_run) {
+            (true, _) => Self::Demo,
+            (_, true) => Self::DryRun,
+            _ if virtual_machine => Self::Real,
+            _ => Self::Preview,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -439,8 +452,15 @@ impl App {
             self.say("No se tocó ningún disco. Con F5 se prueba de nuevo.");
             return None;
         }
-        if self.mode == Mode::DryRun {
-            self.say("Es una prueba: no escribe en ningún disco. Hasta acá llega.");
+        let why = match self.mode {
+            Mode::Real | Mode::Demo => None,
+            Mode::DryRun => Some("Es una prueba: no escribe en ningún disco. Hasta acá llega."),
+            Mode::Preview => {
+                Some("Está todo bien, pero por ahora instala solo en máquinas virtuales.")
+            }
+        };
+        if let Some(why) = why {
+            self.say(why);
             return None;
         }
         let from = Step::Partitions;

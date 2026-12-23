@@ -16,6 +16,7 @@ use crate::app::Restore;
 use crate::installing::Installation;
 
 pub const AGAIN: &str = "Falló una descarga. En unos segundos se prueba de nuevo.";
+pub const PREVIEW: &str = "Por ahora Octopus instala solo en máquinas virtuales. Acá podés ver tus discos y comprobar todo.";
 pub const UNKNOWN_STICK: &str = "No sé desde qué pendrive arrancaste: fijate de no elegirlo.";
 
 /// Cuts or pads to an exact width.
