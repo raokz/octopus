@@ -27,7 +27,11 @@ rm -f "$image"
 truncate --size 8G "$image"
 loop=$(losetup --find --show --partscan "$image")
 # Ventoy erases what it is given: it has to be that file and nothing else.
-[[ $loop == /dev/loop* ]] && [ "$(losetup --noheadings --output BACK-FILE "$loop")" = "$image" ]
+behind=$(losetup --noheadings --output BACK-FILE "$loop")
+if [[ $loop != /dev/loop* || $behind != "$image" ]]; then
+    echo "$loop is not $image" >&2
+    exit 1
+fi
 (cd "$work/ventoy-$version" && printf 'y\ny\n' | bash ./Ventoy2Disk.sh -i "$loop")
 udevadm settle || true
 [ -b "${loop}p1" ] || partprobe "$loop"

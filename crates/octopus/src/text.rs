@@ -16,7 +16,7 @@ use crate::app::Restore;
 use crate::installing::Installation;
 
 pub const AGAIN: &str = "Falló una descarga. En unos segundos se prueba de nuevo.";
-pub const PREVIEW: &str = "Por ahora Octopus instala solo en máquinas virtuales. Acá podés ver tus discos y comprobar todo.";
+pub const PREVIEW: &str = "Por ahora Octopus instala solo en máquinas virtuales, en discos VirtIO (/dev/vda). Acá podés ver tus discos y comprobar todo.";
 pub const UNKNOWN_STICK: &str = "No sé desde qué pendrive arrancaste: fijate de no elegirlo.";
 
 /// Cuts or pads to an exact width.
@@ -333,8 +333,17 @@ pub fn password_error(error: PasswordError) -> &'static str {
 }
 
 pub fn preflight_error(error: &PreflightError) -> String {
+    let said = match error {
+        PreflightError::Servers(reason) => Some(reason.clone()),
+        PreflightError::Run(error) => Some(error.reason()),
+        _ => None,
+    };
+    if let Some(said) = said.filter(|said| has_unknown_key(said)) {
+        return format!("Los repositorios no se pudieron comprobar. {OLD_ISO}\n{said}");
+    }
     match error {
         PreflightError::Offline => "No hay internet.".into(),
+        PreflightError::NotVirtual => apply_error(&ApplyError::NotVirtual),
         PreflightError::Keys(reason) => {
             format!("Las llaves de pacman de esta ISO no están listas: {reason}")
         }
@@ -394,6 +403,14 @@ pub fn check(label: &str) -> &str {
     }
 }
 
+const OLD_ISO: &str =
+    "Puede que la ISO sea vieja y no conozca las llaves nuevas: bajá la actual de cachyos.org.";
+
+fn has_unknown_key(said: &str) -> bool {
+    let signs = ["PGP signature", "unknown trust", "marginal trust"];
+    signs.iter().any(|sign| said.contains(sign))
+}
+
 /// Only what went wrong: it comes mixed with how each download was going.
 fn pacman_errors(said: &str) -> Option<String> {
     const SHOWN: usize = 8;
@@ -428,9 +445,8 @@ fn pacman_errors(said: &str) -> Option<String> {
         text += &format!("\n  … y {hidden} más");
     }
     text += &format!("\n• {last}");
-    let signs = ["PGP signature", "unknown trust", "marginal trust"];
-    if signs.iter().any(|sign| said.contains(sign)) {
-        text += "\nPuede que la ISO sea vieja y no conozca las llaves nuevas: bajá la actual de cachyos.org.";
+    if has_unknown_key(said) {
+        text += &format!("\n{OLD_ISO}");
     }
     Some(text)
 }
@@ -469,7 +485,7 @@ pub fn what_was_written(installation: &Installation) -> String {
 fn apply_error(error: &ApplyError) -> String {
     match error {
         ApplyError::NotVirtual => {
-            "Esta versión solo escribe en discos virtuales, dentro de una máquina virtual.".into()
+            "Esta versión solo escribe en discos VirtIO (/dev/vda, /dev/vdb…) de una máquina virtual.".into()
         }
         ApplyError::DisksChanged { path } => {
             format!("{path} ya no es como se mostró. Volvé a leer los discos con F5.")
@@ -541,6 +557,26 @@ mod tests {
         let text = step_error(&stopped("pacstrap", &many));
         assert_eq!(text.lines().count(), 10);
         assert!(text.contains("… y 292 más\n• package 299"), "{text}");
+    }
+    #[test]
+    fn an_old_iso_is_explained_before_touching_the_disks() {
+        let said = "error: cachyos: key \"0123456789ABCDEF\" is unknown\nerror: failed to synchronize all databases (invalid or corrupted database (PGP signature))";
+        let run = RunError::Failed {
+            cmd: "pacman -Sp".into(),
+            status: 1,
+            stderr: said.into(),
+        };
+        for error in [
+            PreflightError::Servers(said.into()),
+            PreflightError::Run(run),
+        ] {
+            let text = preflight_error(&error);
+            assert!(text.contains("bajá la actual de cachyos.org"), "{text}");
+            assert!(!text.contains("no responden"), "{text}");
+            assert!(text.contains("is unknown"), "{text}");
+        }
+        let down = preflight_error(&PreflightError::Servers("timeout".into()));
+        assert_eq!(down, "Los servidores no responden: timeout");
     }
     #[test]
     fn an_old_iso_is_explained() {

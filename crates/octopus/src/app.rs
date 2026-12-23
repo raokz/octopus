@@ -10,6 +10,7 @@ use octopus_core::history::History;
 use octopus_core::plan::Owner;
 use octopus_core::rules::can_continue;
 use octopus_system::apply::Backup;
+use octopus_system::apply::is_virtual_disk;
 use octopus_system::journal::{Outcome, Unfinished};
 use octopus_system::peek::{HomeFolder, PeekError, PeekResult};
 use octopus_system::preflight::{PreflightError, Resolved};
@@ -136,18 +137,18 @@ pub enum Mode {
     Real,
     /// Real disks, but it stops after the checks.
     DryRun,
-    /// The same, because it does not install on a real computer yet.
+    /// The same, because it does not install on such a computer yet.
     Preview,
     /// Nothing is real.
     Demo,
 }
 
 impl Mode {
-    pub fn choose(demo: bool, dry_run: bool, virtual_machine: bool) -> Self {
+    pub fn choose(demo: bool, dry_run: bool, virtual_machine: bool, disks: &[&str]) -> Self {
         match (demo, dry_run) {
             (true, _) => Self::Demo,
             (_, true) => Self::DryRun,
-            _ if virtual_machine => Self::Real,
+            _ if virtual_machine && disks.iter().any(|disk| is_virtual_disk(disk)) => Self::Real,
             _ => Self::Preview,
         }
     }
@@ -456,7 +457,7 @@ impl App {
             Mode::Real | Mode::Demo => None,
             Mode::DryRun => Some("Es una prueba: no escribe en ningún disco. Hasta acá llega."),
             Mode::Preview => {
-                Some("Está todo bien, pero por ahora instala solo en máquinas virtuales.")
+                Some("Por ahora instala solo en máquinas virtuales, en discos VirtIO (/dev/vda).")
             }
         };
         if let Some(why) = why {

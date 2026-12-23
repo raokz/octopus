@@ -307,23 +307,27 @@ fn nothing_is_applied_when_only_trying() {
 #[test]
 fn a_real_computer_never_gets_to_install() {
     let mut a = at_summary(ready());
-    a.set_mode(Mode::choose(false, false, false));
+    a.set_mode(Mode::choose(false, false, true, &["/dev/sda"]));
     assert_eq!(keys(&mut a, "INSTALAR<Enter>"), Some(Effect::Check));
     assert_eq!(a.update(Msg::Checked(Ok(packages()))), None);
     assert_eq!(a.screen(), Screen::Summary);
     let text = render(&a, 80, 24);
     assert!(
-        text.contains("instala solo en máquinas virtuales"),
+        text.contains("instala solo en máquinas virtuales, en discos VirtIO"),
         "{text}"
     );
 }
 #[test]
 fn the_mode_depends_on_the_computer() {
-    assert_eq!(Mode::choose(false, false, true), Mode::Real);
-    assert_eq!(Mode::choose(false, false, false), Mode::Preview);
-    assert_eq!(Mode::choose(false, true, true), Mode::DryRun);
-    assert_eq!(Mode::choose(false, true, false), Mode::DryRun);
-    assert_eq!(Mode::choose(true, false, false), Mode::Demo);
+    let (own, vm) = (["/dev/nvme0n1", "/dev/sda"], ["/dev/sda", "/dev/vda"]);
+    assert_eq!(Mode::choose(false, false, true, &vm), Mode::Real);
+    assert_eq!(Mode::choose(false, false, false, &own), Mode::Preview);
+    assert_eq!(Mode::choose(false, false, false, &vm), Mode::Preview);
+    assert_eq!(Mode::choose(false, true, true, &vm), Mode::DryRun);
+    assert_eq!(Mode::choose(false, true, false, &own), Mode::DryRun);
+    assert_eq!(Mode::choose(true, false, false, &own), Mode::Demo);
+    // VirtualBox and others: a virtual machine with none it can write to
+    assert_eq!(Mode::choose(false, false, true, &own), Mode::Preview);
 }
 #[test]
 fn the_first_screen_says_that_it_is_a_preview() {
@@ -332,7 +336,7 @@ fn the_first_screen_says_that_it_is_a_preview() {
         let text = render(a, 80, 24).replace('│', " ");
         text.split_whitespace().collect::<Vec<_>>().join(" ")
     };
-    let say = "Por ahora Octopus instala solo en máquinas virtuales. Acá podés ver tus discos y comprobar todo.";
+    let say = "Por ahora Octopus instala solo en máquinas virtuales, en discos VirtIO (/dev/vda). Acá podés ver tus discos y comprobar todo.";
     assert!(!flat(&a).contains(say));
     a.set_mode(Mode::Preview);
     assert!(flat(&a).contains(say), "{}", flat(&a));

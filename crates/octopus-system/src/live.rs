@@ -28,20 +28,20 @@ pub fn boot_disks(runner: &dyn CommandRunner) -> Result<BootDisks, RunError> {
         // Ventoy puts a mapped device in between
         let options = ["--json", "--inverse", "--output", "NAME,PATH,TYPE", &source];
         let tree: Lsblk = json(runner, &Cmd::new("lsblk", &options))?;
-        return Ok(BootDisks {
-            paths: tree
-                .blockdevices
-                .iter()
-                .find_map(find_disk)
-                .into_iter()
-                .collect(),
-            unknown: false,
-        });
+        let disk = tree.blockdevices.iter().find_map(find_disk);
+        // a disc is not offered anyway
+        if disk.is_some() || tree.blockdevices.iter().any(|d| d.kind == "rom") {
+            return Ok(BootDisks {
+                paths: disk.into_iter().collect(),
+                unknown: false,
+            });
+        }
+        // a file in the stick: the menu says in which
     }
     if source_of(runner, LIVE_MOUNT)?.is_none() {
         return Ok(BootDisks::default());
     }
-    // It was copied to memory and let go. The menu still says how it was found.
+    // It may have been copied to memory and let go. The menu still says how it was found.
     let menu = runner.check(&Cmd::new("cat", &["/proc/cmdline"]))?.stdout;
     let names: Vec<Name> = menu.split_whitespace().filter_map(name).collect();
     let options = ["--json", "--output", "NAME,PATH,TYPE,RM,TRAN,UUID,LABEL"];
@@ -261,6 +261,33 @@ mod tests {
             found(&copied(LOOPBACK_MENU, &disks(VENTOY_ALONE))),
             ["/dev/sda"]
         );
+    }
+    /// Mounted, but with nothing that leads from there to a disk.
+    fn mounted(source: &str, kind: &str, menu: &str) -> FakeRunner {
+        let node = source.trim();
+        let tree =
+            format!(r#"{{"blockdevices":[{{"name":"x","path":"{node}","type":"{kind}"}}]}}"#);
+        FakeRunner::default()
+            .on(BOOT, 0, source, "")
+            .on(LIVE, 0, "/dev/loop1\n", "")
+            .on(
+                &format!("lsblk --json --inverse --output NAME,PATH,TYPE {node}"),
+                0,
+                &tree,
+                "",
+            )
+            .on("cat /proc/cmdline", 0, menu, "")
+            .on(NAMES, 0, &disks(VENTOY_ALONE), "")
+    }
+    #[test]
+    fn found_through_the_loopback_menu_without_a_copy() {
+        let runner = mounted("/dev/loop0\n", "loop", LOOPBACK_MENU);
+        assert_eq!(found(&runner), ["/dev/sda"]);
+    }
+    #[test]
+    fn a_disc_has_nothing_to_hide() {
+        let runner = mounted("/dev/sr0\n", "rom", MENU);
+        assert_eq!(boot_disks(&runner).unwrap(), BootDisks::default());
     }
     #[test]
     fn every_way_of_naming_it_is_understood() {

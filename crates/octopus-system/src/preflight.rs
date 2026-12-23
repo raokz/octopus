@@ -37,6 +37,8 @@ pub struct Resolved {
 pub enum PreflightError {
     #[error("there is no internet")]
     Offline,
+    #[error("the plan writes to a disk that is not virtual")]
+    NotVirtual,
     #[error("the keys of the live system are not ready: {0}")]
     Keys(String),
     #[error("the servers do not answer: {0}")]

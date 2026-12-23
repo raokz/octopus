@@ -21,9 +21,9 @@ use octopus::wizard::Setup;
 use octopus_core::component::Catalog;
 use octopus_core::disk::Disk;
 use octopus_core::draft::{Action, Draft};
-use octopus_core::ops::partition_node;
+use octopus_core::ops::{operations, partition_node};
 use octopus_core::plan::InstallPlan;
-use octopus_system::apply::restore;
+use octopus_system::apply::{on_virtual_disks, restore};
 use octopus_system::journal::{Journal, KeepAwake, Outcome, claim, install};
 use octopus_system::live::{is_virtual_machine, missing_tools};
 use octopus_system::machine::{live_keyboard, read_machine, timezones};
@@ -104,10 +104,13 @@ fn start(args: Args, opened: &mut bool) -> Result<(), String> {
         }
         virtual_machine = is_virtual_machine(&RealRunner);
     }
-    let mode = Mode::choose(args.demo, args.dry_run, virtual_machine);
-    let mut session = Session::new(mode)?;
+    let choose = |disks: &[&str]| Mode::choose(args.demo, args.dry_run, virtual_machine, disks);
+    // as if it could install, until the disks are known
+    let mut session = Session::new(choose(&["/dev/vda"]))?;
     let mut app = session.open()?;
-    app.set_mode(mode);
+    let disks = app.draft().disks.iter().map(|d| d.disk.path.as_str());
+    session.mode = choose(&disks.collect::<Vec<_>>());
+    app.set_mode(session.mode);
     if std::env::var("COLORTERM").is_ok_and(|c| c == "truecolor" || c == "24bit") {
         app.set_theme(Theme::true_color());
     }
@@ -358,6 +361,7 @@ impl Session {
         let catalog = self.catalog.clone();
         let backups = app.to_restore();
         let journal = self.journal.clone();
+        let real = self.mode == Mode::Real;
         self.workers.push(thread::spawn(move || {
             send(match effect {
                 Effect::Peek { disk, number } => Msg::Peeked(look_inside(&draft, disk, number)),
@@ -374,6 +378,9 @@ impl Session {
                     Msg::Subvolumes(list_subvolumes(&RealRunner, &node, Path::new(MOUNT_DIR)))
                 }
                 Effect::Check => match plan {
+                    Some(plan) if real && !on_virtual_disks(&operations(&plan.draft)) => {
+                        Msg::Checked(Err(PreflightError::NotVirtual))
+                    }
                     Some(plan) => Msg::Checked(check(&plan, &catalog)),
                     None => return,
                 },
