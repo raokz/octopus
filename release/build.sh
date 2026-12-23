@@ -4,9 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 target=x86_64-unknown-linux-musl
-version=$(cargo metadata --format-version 1 --no-deps |
-    jq --raw-output '.packages[] | select(.name == "octopus") | .version')
-[ -n "$version" ] || { echo "no version in Cargo.toml" >&2; exit 1; }
+version=$(release/version.sh)
 grep --quiet '^VERSION=dev$' install.sh || { echo "install.sh has no VERSION=dev" >&2; exit 1; }
 
 cargo build --release --locked --package octopus --target "$target"

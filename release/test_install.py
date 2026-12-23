@@ -335,6 +335,39 @@ def test_does_not_say_it_when_it_did_not_open():
             same(world.left(), [])
 
 
+def test_only_a_tag_of_main_with_its_version_is_published():
+    with World() as world:
+        here = world.dir / "copy"
+        (here / "release").mkdir(parents=True)
+
+        def git(*args):
+            who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+            subprocess.run(["git", *who, *args], cwd=here, check=True, capture_output=True)
+
+        def check(tag):
+            script = here / "release/check-tag.sh"
+            done = subprocess.run([script, tag], cwd="/", capture_output=True, text=True)
+            return done.returncode, done.stderr.strip()
+
+        for name in ["check-tag.sh", "version.sh"]:
+            shutil.copy(HERE / "release" / name, here / "release")
+        (here / "src").mkdir()
+        (here / "src/main.rs").write_text("fn main() {}")
+        (here / "Cargo.toml").write_text(
+            '[package]\nname = "octopus"\nversion = "0.1.0"\nedition = "2024"\n'
+        )
+        git("init", "--initial-branch", "main")
+        git("add", ".")
+        git("commit", "--message", "one")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        git("commit", "--allow-empty", "--message", "two")
+        same(check("v0.1.0"), (1, "this commit is not in main"))
+        git("checkout", "--detach", "origin/main")
+        same(check("v0.1.0"), (0, ""))
+        for tag in ["v0.1.1", "0.1.0", "v0.1.0-rc1", ""]:
+            same(check(tag), (1, f"the tag is '{tag}' and the version is 0.1.0"))
+
+
 def main():
     wanted = sys.argv[1] if len(sys.argv) > 1 else ""
     tests = {n: f for n, f in globals().items() if n.startswith("test_") and wanted in n}
