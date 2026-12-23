@@ -176,8 +176,17 @@ impl Programs {
                 true => good("yes"),
                 false => bad(""),
             },
-            ("mount", _) => {
-                put(&mounted, "");
+            ("findmnt", ["--json", ..]) => {
+                let text = fs::read_to_string(&mounted).unwrap_or_default();
+                let list = text.lines().map(|line| {
+                    let (source, target) = line.split_once(' ').unwrap();
+                    serde_json::json!({ "target": target, "source": source })
+                });
+                let list: Vec<_> = list.collect();
+                good(serde_json::json!({ "filesystems": list }).to_string())
+            }
+            ("mount", [.., node, folder]) => {
+                add(&mounted, &format!("{node} {folder}\n"));
                 good("")
             }
             ("umount", _) => match self.remembered("umount-fails") {
@@ -289,6 +298,10 @@ impl Programs {
                 },
                 None => good(""),
             },
+            ["pacman", "-Dkq"] => match self.remembered("half-installed") {
+                Some(name) => bad(name),
+                None => good(""),
+            },
             ["locale-gen"] | ["usermod", ..] => good(""),
             other => panic!("no answer inside for {other:?}"),
         }
@@ -300,6 +313,14 @@ impl Programs {
             Err(e) => bad(e.to_string()),
         };
         match args {
+            ["test", "-L", path] => match at(path).is_symlink() {
+                true => good(""),
+                false => bad(""),
+            },
+            ["test", "-e", path] => match at(path).exists() {
+                true => good(""),
+                false => bad(""),
+            },
             ["cat", path] => match fs::read_to_string(at(path)) {
                 Ok(text) => good(text),
                 Err(e) => bad(e.to_string()),
@@ -342,6 +363,40 @@ fn no_later_step_writes_without_the_new_system_mounted() {
         assert!(error.to_string().ends_with("is not mounted"), "{error}");
         assert!(!world.target().exists());
     }
+}
+#[test]
+fn no_later_step_goes_on_with_a_partition_missing() {
+    // the kernels would stay in the disk of /, where nothing starts them
+    for (gone, step) in [
+        ("boot", Step::Boot),
+        ("home", Step::User),
+        ("boot", Step::Check),
+    ] {
+        let world = World::before(step);
+        let folder = world.target().join(gone).display().to_string();
+        let mounted = world.dir.path().join("fake/mounted");
+        let text = fs::read_to_string(&mounted).unwrap();
+        let left = text.lines().filter(|l| !l.ends_with(&folder));
+        let left: String = left.map(|l| format!("{l}\n")).collect();
+        assert_ne!(left, text);
+        fs::write(&mounted, left).unwrap();
+        let error = world.run(&world.later(), step).unwrap_err();
+        assert_eq!(error.to_string(), format!("{folder} is not mounted"));
+        // another one in its place
+        add(&mounted, &format!("/dev/vda9 {folder}\n"));
+        assert!(world.run(&world.later(), step).is_err());
+    }
+}
+#[test]
+fn what_is_mounted_there_is_closed_before_writing_tables() {
+    let world = World::new();
+    world.fake("mounted", "/dev/vdc1 /somewhere\n");
+    world.fake("umount-fails", "target is busy");
+    let runner = world.runner();
+    let error = world.run(&runner, Step::Partitions).unwrap_err();
+    assert!(error.to_string().contains("busy"), "{error}");
+    assert!(starting(&runner.lines(), "sfdisk --no").is_empty());
+    assert!(!runner.lines().iter().any(|l| l.contains("--wipe")));
 }
 #[test]
 fn mounts_this_pc_in_order() {
@@ -431,7 +486,9 @@ fn base_uses_only_our_servers() {
     };
     let target = world.target().display().to_string();
     let first = line(&world);
-    let start = format!("pacstrap -K -C /run/octopus/pacman.conf {target} amd-ucode base ");
+    // on what an earlier try or a kept /boot has
+    let start =
+        format!("pacstrap -K -C /run/octopus/pacman.conf {target} --overwrite=* amd-ucode base ");
     assert!(first.starts_with(&start), "{first}");
     assert!(first.contains(" mangowm "));
     assert!(!world.exists("var/cache/pacman/pkg/base-1.pkg.tar.zst"));
@@ -453,8 +510,28 @@ fn the_console_keyboard_exists_before_pacstrap() {
 fn base_can_be_repeated() {
     let world = World::before(Step::Base);
     world.write("var/lib/pacman/db.lck", "");
-    world.run(&world.later(), Step::Base).unwrap();
+    // What an earlier try had unpacked would count as installed, without the
+    // programs that run at the end of an installation.
+    world.write("var/lib/pacman/local/half-1/files", "");
+    world.write("etc/passwd.pacnew", "");
+    world.write("var/cache/pacman/pkg/saved", "");
+    world.write("home/ana/x", "");
+    let seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (told, target) = (seen.clone(), world.target());
+    let disks = formats(sees(fixed(0), &after(&world.plan.draft)), 0);
+    let runner = disks.when(move |cmd| {
+        if cmd.program == "pacstrap" {
+            let saved = target.join("var/cache/pacman/pkg/saved").exists();
+            told.store(saved, std::sync::atomic::Ordering::Relaxed);
+        }
+        None
+    });
+    world.run(&world.programs(runner), Step::Base).unwrap();
+    assert!(seen.load(std::sync::atomic::Ordering::Relaxed)); // what was downloaded is still there
     assert!(!world.exists("var/lib/pacman/db.lck"));
+    assert!(!world.exists("var/lib/pacman/local/half-1"));
+    assert!(!world.exists("etc/passwd.pacnew"));
+    assert!(world.exists("home/ana/x") && world.exists("etc/vconsole.conf"));
     world.run(&world.later(), Step::Base).unwrap();
 }
 
@@ -816,22 +893,42 @@ fn an_earlier_mango_config_is_renamed() {
     assert!(!runner.lines().iter().any(|line| line.contains(" mv ")));
 }
 #[test]
+fn links_that_lead_nowhere_do_not_stop_it() {
+    // like one to a disk that is not connected
+    for (link, aside) in [
+        (".config", ".config.bak-20261222-193000"),
+        (".config/mango", ".config/mango.bak-20261222-193000"),
+        (
+            ".config/mango/config.conf",
+            ".config/mango/config.conf.bak-20261222-193000",
+        ),
+    ] {
+        let world = World::before(Step::Compositor);
+        let home = world.target().join("home/ana");
+        let place = home.join(link);
+        fs::create_dir_all(place.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("/nowhere/at/all", &place).unwrap();
+        world.run(&world.later(), Step::Compositor).unwrap();
+        assert!(world.read(CONFIG).starts_with("# Octopus"), "{link}");
+        assert_eq!(
+            fs::read_link(home.join(aside)).unwrap(),
+            Path::new("/nowhere/at/all")
+        );
+    }
+}
+#[test]
 fn a_linked_config_folder_cannot_escape() {
     let world = World::before(Step::Compositor);
     let outside = tempfile::tempdir().unwrap();
     let link = world.target().join("home/ana/.config");
     std::os::unix::fs::symlink(outside.path(), link).unwrap();
     // outside of a pretend chroot the link leads nowhere
+    let programs = Programs {
+        fake: world.dir.path().join("fake"),
+        target: world.target(),
+    };
     let runner = formats(sees(fixed(0), &after(&world.plan.draft)), 0)
-        .on(
-            &format!(
-                "findmnt --noheadings --mountpoint {}",
-                world.target().display()
-            ),
-            0,
-            "",
-            "",
-        )
+        .when(move |cmd| (cmd.program == "findmnt").then(|| programs.answer(cmd))?)
         .when(|cmd| {
             cmd.args
                 .contains(&"cat".into())
@@ -867,7 +964,7 @@ fn each_check_can_fail() {
         world.fake("efibootmgr", &old.replace(from, to));
     }
     type Break = fn(&World);
-    let breaks: [(Break, &str); 19] = [
+    let breaks: [(Break, &str); 20] = [
         (
             |w| change(w, "etc/fstab", "UUID=uuid-of-vdb1", "UUID=x"),
             "fstab",
@@ -914,6 +1011,7 @@ fn each_check_can_fail() {
         ),
         (|w| w.write(CONFIG, "bad"), "mango"),
         (|w| w.forget("efibootmgr"), "firmware"),
+        (|w| w.fake("half-installed", "error: x"), "packages"),
     ];
     for (index, (break_it, label)) in breaks.into_iter().enumerate() {
         let world = World::before(Step::Check);

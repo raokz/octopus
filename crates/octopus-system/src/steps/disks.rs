@@ -23,6 +23,8 @@ pub fn partitions(ctx: &Context, ops: &[Operation], tell: Tell) -> Result<(), St
     if let Ok(entries) = ctx.runner.check(&Cmd::new("efibootmgr", &[])) {
         fs::write(&before, entries.stdout).map_err(io(FIRMWARE_BEFORE))?;
     }
+    // if it cannot be closed, better now than with new tables
+    unmount(ctx.runner, ctx.target)?;
     let disks = ctx.plan.draft.disks.iter();
     let expected: Vec<Disk> = disks.map(|d| d.disk.clone()).collect();
     let backups = ctx.state.join("tables");
@@ -44,8 +46,7 @@ pub fn mount(ctx: &Context, ops: &[Operation], tell: Tell) -> Result<(), StepErr
     for mount in mounts.iter().filter(|m| m.path != "none") {
         let folder = ctx.path(&mount.path);
         fs::create_dir_all(&folder).map_err(io(&mount.path))?;
-        // nothing gets written to the others
-        if mount.required || mount.fresh {
+        if mount.is_attached() {
             attach(ctx, mount, &mount.option_text(), &folder)?;
         }
         // pacman does not touch folders that are already there

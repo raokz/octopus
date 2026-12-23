@@ -145,6 +145,11 @@ pub struct Mount {
 }
 
 impl Mount {
+    /// Whether the installer mounts it. Nothing gets written to the others.
+    pub fn is_attached(&self) -> bool {
+        self.path != "none" && (self.required || self.fresh)
+    }
+
     /// As `mount -o` and `fstab` take them.
     pub fn option_text(&self) -> String {
         let subvol = self.subvol.iter().map(|name| format!("subvol=/{name}"));

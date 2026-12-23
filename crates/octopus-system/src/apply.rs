@@ -560,6 +560,7 @@ fn format_all(
             Operation::WriteTable { .. } => continue,
             Operation::WipeSignatures { path, number } => {
                 let node = partition_node(path, *number);
+                progress(Progress::Formatting { node: node.clone() });
                 let cmd = Cmd::new("wipefs", &["--all", &node]);
                 (node, Some(cmd))
             }
@@ -570,7 +571,6 @@ fn format_all(
                 label,
             } => {
                 let node = partition_node(path, *number);
-                progress(Progress::Formatting { node: node.clone() });
                 let cmd = mkfs(fs, label.as_deref(), &node);
                 (node, cmd)
             }
@@ -1149,6 +1149,16 @@ pub(crate) mod tests {
         assert_eq!(runner.lines()[first.len()..], first);
         assert!(first.iter().any(|l| l.starts_with("mkfs.btrfs")));
         assert!(first.iter().all(|l| !l.starts_with("sfdisk --lock")));
+    }
+    #[test]
+    fn erasing_already_counts_as_formatting() {
+        let draft = virtual_ready();
+        let runner = fixed(0).on("wipefs --all /dev/vda5", 1, "", "input/output error");
+        let mut events = Vec::new();
+        let ops = operations(&draft);
+        format_all(&runner, &ops, &mut |p| events.push(p)).unwrap_err();
+        let node = "/dev/vda5".into();
+        assert_eq!(events, [Progress::Formatting { node }]);
     }
     #[test]
     fn formatting_refuses_another_table() {

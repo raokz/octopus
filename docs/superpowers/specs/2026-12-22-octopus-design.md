@@ -237,6 +237,8 @@ El resumen lista cada disco por modelo y número de serie, y cada partición con
 | 8. Shell | Smooty y sus servicios | Reintentar, o terminar sin shell |
 | 9. Comprobación | Lista de abajo | Muestra qué no pasó |
 
+Solo puede haber un Octopus abierto. Si se cierra su terminal, termina el paso en marcha, desmonta y se cierra.
+
 Restaurar la tabla solo se ofrece si todavía no se formateó nada: después ya no recuperaría los datos, y se dice así.
 
 Cada paso se puede repetir sin arruinar lo anterior. Ante una falla se puede reintentar, abrir una terminal, ver el registro o salir dejando todo desmontado. No hay modo que siga de largo ante un error.

@@ -1,6 +1,6 @@
 //! Runs the steps and remembers how far they got.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -43,6 +43,19 @@ pub struct Unfinished {
     /// Disks that got a new partition table.
     pub touched: Vec<String>,
     pub backups: Vec<Backup>,
+}
+
+/// The only program that works with this folder, while the file is open. None
+/// if there is another.
+pub fn claim(state: &Path) -> std::io::Result<Option<File>> {
+    fs::create_dir_all(state)?;
+    fs::set_permissions(state, fs::Permissions::from_mode(0o700))?;
+    let file = File::create(state.join("lock"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
 }
 
 impl Journal {
@@ -437,11 +450,11 @@ mod tests {
         assert_eq!(problems[0].label, "services");
         // a system that stays mounted could be missing its last files
         let world = World::new();
-        world.fake("umount-fails", "target is busy");
         let mut journal = Journal::open(&world.state()).unwrap();
         let runner = world.runner();
         world.run(&runner, Step::Partitions).unwrap();
-        world.fake("mounted", "");
+        world.run(&runner, Step::Mount).unwrap();
+        world.fake("umount-fails", "target is busy");
         let outcome = install(
             &world.ctx(&runner),
             Step::Base,
@@ -450,5 +463,15 @@ mod tests {
             &mut |_| {},
         );
         assert!(matches!(outcome, Outcome::WithProblems(p) if p[0].label == "closing"));
+    }
+    #[test]
+    fn only_one_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("octopus");
+        let first = claim(&state).unwrap();
+        assert!(first.is_some());
+        assert!(claim(&state).unwrap().is_none());
+        drop(first);
+        assert!(claim(&state).unwrap().is_some());
     }
 }

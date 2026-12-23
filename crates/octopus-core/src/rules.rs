@@ -34,6 +34,8 @@ pub enum Problem {
     HomeFs,
     /// A system folder on a filesystem without Linux permissions.
     MountFs(String),
+    /// The new system would find there what the old one had installed.
+    KeptSystem(String),
     DuplicateMount(String),
     WindowsMountMustBeReadOnly {
         disk: usize,
@@ -106,6 +108,12 @@ pub fn check(draft: &Draft) -> Vec<Problem> {
         });
         if system && !is_linux(m.part) {
             problems.push(Problem::MountFs(m.path.into()));
+        }
+        let packages = ["/var", "/var/lib"].contains(&m.path)
+            || m.path == "/var/lib/pacman"
+            || m.path.starts_with("/var/lib/pacman/");
+        if packages && m.part.action == Action::Keep {
+            problems.push(Problem::KeptSystem(m.path.into()));
         }
         if m.part.action == Action::Keep && m.part.part.lock.is_some() && m.path != "/boot" {
             problems.push(Problem::WindowsMountMustBeReadOnly {
@@ -328,6 +336,22 @@ mod tests {
                     mount(d, 0, 3, "/home")
                 },
                 Problem::HomeFs,
+            ),
+            (
+                "old var",
+                |d| {
+                    drop_mount(d, "/home");
+                    mount(d, 1, 1, "/var")
+                },
+                Problem::KeptSystem("/var".into()),
+            ),
+            (
+                "old pacman",
+                |d| {
+                    drop_mount(d, "/home");
+                    mount(d, 1, 1, "/var/lib/pacman/local")
+                },
+                Problem::KeptSystem("/var/lib/pacman/local".into()),
             ),
             (
                 "ntfs var",

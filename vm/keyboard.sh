@@ -40,29 +40,65 @@ see() {
 type_in() { tmux send-keys -l "$1" && sleep .3; }
 press() { tmux send-keys "$@" && sleep .3; }
 
-tmux new-session -d -x 80 -y 24 "$PWD/target/release/octopus; echo \"exit \$?\"; sleep 30"
-see '1/7' 30
-press Enter
-see 'Hay internet' 30
-press Enter
-see '3/7' 5
+octopus=$PWD/target/release/octopus
+open_it() {
+    tmux new-session -d -x 80 -y 24 "$octopus; echo \"exit \$?\"; sleep 30"
+    see '1/7' 30
+}
+to_the_disks() {
+    press Enter
+    see 'Hay internet' 30
+    press Enter
+    see '3/7' 5
+}
+from_the_disks() {
+    see 'Falta: nada\|se conserva: si tiene' 5
+    screen
+    press Right
+    see '4/7' 5
+    press Enter
+    see '5/7' 5
+    sleep 2
+    type_in ana && press Tab && type_in "Ñu:1'2 x" && press Tab && type_in "Ñu:1'2 x" && press Enter
+    see 'ya está la carpeta' 5
+    press Enter
+    see '6/7' 5
+    screen
+    type_in "$(screen | sed -n 's/.*escribí: \(.*[^ ]\) *$/\1/p')" && press Enter
+    see '7/7' 90
+    see '►  Sistema base' 60
+}
+
+echo "== next to Windows, and the window is closed while it installs"
+open_it
+to_the_disks
 press Tab End n && type_in 4G && press Tab && type_in FAT32 && press Tab && type_in /boot && press Enter
 press End n && type_in resto && press Tab && type_in BTRFS && press Tab && type_in / && press Enter
 press Tab Down Tab e Tab && type_in /home && press Enter
-see 'Falta: nada' 5
+from_the_disks
+sleep 5
+tmux kill-server
+script --quiet --command "$octopus" /run/second </dev/null >/dev/null || true
+grep -a 'ya está abierto' /run/second
+for _ in $(seq 600); do pgrep -x octopus >/dev/null || break; sleep .5; done
+if pgrep -x octopus || findmnt /mnt; then echo "it did not close"; exit 1; fi
+tail -n 90 /run/octopus/install.log | cut -c1-200
+grep -q '"step":"Configure","finished":false' /run/octopus/progress.json
+
+echo "== once more, over what was left"
+mkdir -p /run/home && mount /dev/vdb1 /run/home
+mv /run/home/ana/.config /run/home/ana/old-config
+ln -s /mnt/another/config /run/home/ana/.config
+umount /run/home
+open_it
+see 'sin terminar' 5
 screen
-press Right
-see '4/7' 5
 press Enter
-see '5/7' 5
-sleep 2
-type_in ana && press Tab && type_in "Ñu:1'2 x" && press Tab && type_in "Ñu:1'2 x" && press Enter
-see 'ya está la carpeta' 5
-press Enter
-see '6/7' 5
-type_in INSTALAR && press Enter
-see '7/7' 90
-sleep 20
+to_the_disks
+press Tab End e && type_in BTRFS && press Tab && type_in / && press Enter
+press Up e Tab && type_in /boot && press Enter
+press Tab Down Tab e Tab && type_in /home && press Enter
+from_the_disks
 screen
 see 'Listo' 900
 screen

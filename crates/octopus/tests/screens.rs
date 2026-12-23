@@ -377,6 +377,43 @@ fn failure_offers_restore_only_when_possible() {
     assert_eq!(keys(&mut a, "r"), None);
 }
 #[test]
+fn the_tables_can_be_restored_until_something_is_formatted() {
+    let stopped = |formatting: bool| {
+        let mut a = installing(ready());
+        let path = "/dev/nvme0n1".to_string();
+        let mut events = vec![
+            Progress::BackedUp(backup(&path)),
+            Progress::WritingTable { path },
+        ];
+        if formatting {
+            let node = "/dev/nvme0n1p5".into();
+            events.push(Progress::Formatting { node });
+        }
+        for event in events {
+            a.update(Msg::Installing(Event::Disk(event)));
+        }
+        let error = StepError::Unexpected("ocupado".into());
+        let step = Step::Mount;
+        a.update(Msg::Ended(Outcome::Stopped { step, error }));
+        a
+    };
+    let text = render(&stopped(true), 80, 24);
+    assert!(text.contains("formatear: volver"), "{text}");
+    assert!(!text.contains("restaurar tabla"));
+
+    let mut a = stopped(false);
+    let text = render(&a, 80, 24);
+    assert!(
+        text.contains("Discos con la tabla cambiada") && !text.contains("formatear: volver"),
+        "{text}"
+    );
+    assert!(text.contains("reintentar"));
+    assert_eq!(keys(&mut a, "r"), Some(Effect::Restore));
+    a.update(Msg::Restored(vec![("/dev/nvme0n1".into(), Ok(()))]));
+    // the new table is not there any more
+    assert_eq!(keys(&mut a, "<Enter>"), Some(START));
+}
+#[test]
 fn restoring_tells_the_truth_about_every_disk() {
     // vda had no table to save; vdc was never reached
     let error = table_error("/dev/vdb", &["/dev/vda"]);

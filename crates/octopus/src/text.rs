@@ -170,6 +170,9 @@ pub fn problem(problem: &Problem, draft: &Draft) -> String {
         Problem::BootIsWindows => "El arranque de Windows no se puede usar como /boot.".into(),
         Problem::HomeFs => "/home tiene que ser BTRFS, EXT4 o XFS.".into(),
         Problem::MountFs(path) => format!("{path} tiene que ser BTRFS, EXT4 o XFS."),
+        Problem::KeptSystem(path) => {
+            format!("{path} tiene cosas de otro sistema: hay que formatearla o no montarla ahí.")
+        }
         Problem::DuplicateMount(path) => format!("{path} está repetido."),
         Problem::WindowsMountMustBeReadOnly { number, .. } => {
             format!("La partición {number} es de Windows: se va a montar solo para leer.")
@@ -401,7 +404,7 @@ pub fn what_was_written(installation: &Installation) -> String {
             Restore::Finished(_) => "No se formateó nada y se puede volver a empezar.".into(),
             _ => "No se escribió nada en ningún disco.".into(),
         },
-        Step::Partitions => {
+        _ if !installation.formatted() => {
             format!("Discos con la tabla cambiada: {disks}. No se formateó nada.")
         }
         Step::Mount => "Las tablas ya están escritas y se empezó a formatear: volver a la tabla \

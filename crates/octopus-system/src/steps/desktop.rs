@@ -18,21 +18,37 @@ pub fn component(ctx: &Context, id: &str) -> Result<(), StepError> {
         let path = format!("{}/{}", ctx.home(), file.target);
         let (folder, _) = path.rsplit_once('/').unwrap_or((&path, ""));
 
+        // A link that leads nowhere, like one to a disk that is not connected:
+        // nothing can be written through it.
+        let mut place = ctx.home();
+        for name in file.target.split('/') {
+            place = format!("{place}/{name}");
+            let is = |what| ctx.runner.run(&ctx.as_user(&["test", what, &place]));
+            if is("-L")?.status == 0 && is("-e")?.status != 0 {
+                set_aside(ctx, &place)?;
+            }
+        }
+
         let now = ctx.runner.run(&ctx.as_user(&["cat", &path]))?;
         if now.status == 0 && now.stdout == text {
             continue;
         }
         if now.status == 0 {
-            let date = Cmd::new("date", &["+%Y%m%d-%H%M%S"]);
-            let date = ctx.runner.check(&date)?.stdout;
-            let aside = format!("{folder}.bak-{}", date.trim());
-            let args = ["mv", "--no-target-directory", folder, &aside];
-            ctx.runner.check(&ctx.as_user(&args))?;
+            set_aside(ctx, folder)?;
         }
         let create = ["mkdir", "--parents", folder];
         ctx.runner.check(&ctx.as_user(&create))?;
         let write = ctx.as_user(&["tee", &path]).stdin(&text);
         ctx.runner.check(&write)?;
     }
+    Ok(())
+}
+
+fn set_aside(ctx: &Context, path: &str) -> Result<(), StepError> {
+    let date = Cmd::new("date", &["+%Y%m%d-%H%M%S"]);
+    let date = ctx.runner.check(&date)?.stdout;
+    let aside = format!("{path}.bak-{}", date.trim());
+    let args = ["mv", "--no-target-directory", path, &aside];
+    ctx.runner.check(&ctx.as_user(&args))?;
     Ok(())
 }

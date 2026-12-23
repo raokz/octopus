@@ -144,6 +144,11 @@ fn packages(ctx: &Context) -> Finding {
     let test = wanted.iter().fold(test, |cmd, name| cmd.arg(name));
     let output = ctx.runner.run(&test)?;
     let missing = output.stdout.split_whitespace().collect::<Vec<_>>();
+    let database = ctx.runner.run(&ctx.chroot(&["pacman", "-Dkq"]))?;
+    if database.status != 0 {
+        let said = format!("{} {}", database.stdout.trim(), database.stderr.trim());
+        return Ok(Some(said.trim().into()));
+    }
     wrong(
         output.status != 0 || !missing.is_empty(),
         format!("missing: {} {}", missing.join(", "), output.stderr.trim()),

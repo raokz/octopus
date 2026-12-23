@@ -256,6 +256,8 @@ fn plan_lines(app: &App, plan: &InstallPlan, lines: &mut Vec<Line<'_>>) {
             lines.push(row("Carpeta", folder));
             let mango = "si ya hay una configuración, pasa a llamarse mango.bak-AAAAMMDD-HHMMSS";
             lines.push(row("Mango", mango.into()));
+            let links = "si .config lleva a un lugar que no existe, se renombra igual";
+            lines.push(row("Enlaces", links.into()));
         }
         None => lines.push(row("Carpeta", format!("se crea /home/{}", user.name))),
     }

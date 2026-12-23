@@ -106,10 +106,13 @@ pub fn run_step(ctx: &Context, step: Step, tell: Tell) -> Result<Vec<Failed>, St
     let ops = operations(&ctx.plan.draft);
     guard(ctx.runner, &ops)?;
     tell(Event::Started(step));
-    if step > Step::Mount && !is_mounted(ctx.runner, ctx.target)? {
-        // everything would go to the memory of the live system
-        let target = ctx.target.display();
-        return Err(StepError::Unexpected(format!("{target} is not mounted")));
+    if step > Step::Mount
+        && let Some(folder) = not_mounted(ctx)?
+    {
+        // It would go to the memory of the live system, or to the disk of /
+        // what is meant for another.
+        let folder = folder.display();
+        return Err(StepError::Unexpected(format!("{folder} is not mounted")));
     }
     let mut failed = Vec::new();
     match step {
@@ -137,6 +140,42 @@ pub fn unmount(runner: &dyn CommandRunner, target: &Path) -> Result<(), RunError
         runner.check(&Cmd::new("umount", &["--recursive", &target]))?;
     }
     Ok(())
+}
+
+/// The first folder that does not have its partition.
+fn not_mounted(ctx: &Context) -> Result<Option<PathBuf>, StepError> {
+    #[derive(Deserialize)]
+    struct Found {
+        target: PathBuf,
+        source: String,
+    }
+    #[derive(Deserialize)]
+    struct List {
+        filesystems: Vec<Found>,
+    }
+    let options = [
+        "--json",
+        "--list",
+        "--nofsroot",
+        "--output",
+        "TARGET,SOURCE",
+    ];
+    let text = ctx.runner.check(&Cmd::new("findmnt", &options))?.stdout;
+    let list: List = serde_json::from_str(&text)
+        .map_err(|error| StepError::Unexpected(format!("findmnt: {error}")))?;
+    let mounts = ctx.plan.mounts();
+    let ours = mounts.iter().filter(|mount| mount.is_attached());
+    let missing = ours.map(|mount| (ctx.path(&mount.path), &mount.node));
+    let mut missing = missing.filter(|(folder, node)| {
+        // the last one covers the others
+        let mut there = list.filesystems.iter().rev();
+        // `join` leaves a / at the end of the root
+        let there = there.find(|f| f.target.components().eq(folder.components()));
+        there.is_none_or(|f| f.source != **node)
+    });
+    Ok(missing
+        .next()
+        .map(|(folder, _)| folder.components().collect()))
 }
 
 fn is_mounted(runner: &dyn CommandRunner, target: &Path) -> Result<bool, RunError> {

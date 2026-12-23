@@ -78,6 +78,10 @@ impl Installation {
         &self.touched
     }
 
+    pub fn formatted(&self) -> bool {
+        self.formatted
+    }
+
     pub fn is_running(&self) -> bool {
         self.state == State::Running || self.restore == Restore::Running
     }
@@ -137,8 +141,7 @@ impl Installation {
         };
         let saved = |disk: &String| self.backups.iter().any(|b| b.path == *disk);
         self.lost = self.touched.iter().filter(|d| !saved(d)).cloned().collect();
-        let can = self.step == Step::Partitions && !self.formatted;
-        self.restore = match can && !self.to_restore().is_empty() {
+        self.restore = match !self.formatted && !self.to_restore().is_empty() {
             true => Restore::Offered,
             false => Restore::NotPossible,
         };
@@ -155,6 +158,9 @@ impl Installation {
             if result.is_ok() {
                 self.touched.retain(|touched| touched != path);
             }
+        }
+        if self.nothing_written() {
+            self.step = Step::Partitions; // from the start
         }
         let disks = disks.into_iter();
         let disks = disks.map(|(path, r)| (path, r.map_err(|e| e.to_string())));

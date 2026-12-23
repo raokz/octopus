@@ -44,8 +44,11 @@ runuser -u ana -- env XDG_RUNTIME_DIR="/run/user/$(id -u ana)" wpctl status >/de
 echo "sound=$(ana is-active pipewire wireplumber | xargs)"
 # the address of the network comes through port 68 (546 with IPv6)
 echo "ports=$(ss -Hltun | awk '{print $1, $5}' | grep -v ':68$\|:546$' | xargs)"
-for _ in $(seq 30); do pacman -Sy >/dev/null 2>&1 && break; sleep 1; done
-echo "updates=$(pacman -Sup --print-format %n >/dev/null 2>&1 && echo resolved)"
+for _ in 1 2 3; do
+    timeout 30 pacman -Sy >/dev/null 2>/tmp/sync && lists=yes && break
+    rm -f /var/lib/pacman/db.lck
+done
+echo "updates=$([ "$lists" ] && pacman -Sup --print-format %n >/dev/null && echo resolved || head -n 1 /tmp/sync)"
 """
 TYPED = r"""
 wait_for 120 tuigreet && sleep 2 && echo GREETER

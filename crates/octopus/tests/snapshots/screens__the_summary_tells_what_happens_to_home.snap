@@ -36,8 +36,8 @@ expression: "render(&a, 80, 45)"
 │                sigue siendo del usuario 1234                                 │
 │   Mango        si ya hay una configuración, pasa a llamarse                  │
 │                mango.bak-AAAAMMDD-HHMMSS                                     │
+│   Enlaces      si .config lleva a un lugar que no existe, se renombra igual  │
 │   Caché        ~/.cache va en el disco del sistema: /var/cache/home-ana      │
-│                                                                              │
 │                                                                              │
 │                                                                              │
 │                                                                              │

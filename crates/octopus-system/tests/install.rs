@@ -489,6 +489,98 @@ fn on_two_empty_disks() {
     assert_eq!(outcome, Outcome::Installed);
 }
 
+/// Over another Arch: its /boot stays, and so does a home whose settings are
+/// in a disk that is not here. And `pacman` is cut while it unpacks.
+#[test]
+#[ignore = "needs a virtual machine"]
+fn over_an_old_system() {
+    let lab = Lab::new();
+    sfdisk(
+        "/dev/vda",
+        "label: gpt\nsize=4GiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B\n\
+         type=0FC63DAF-8483-4772-8E79-3D69D8477DE4\n",
+    );
+    sh("mkfs.fat", &["-F", "32", "/dev/vda1"]);
+    sh("mkfs.ext4", &["-q", "/dev/vda2"]);
+    let old = [
+        "amd-ucode.img",
+        "vmlinuz-linux-cachyos",
+        "initramfs-linux-cachyos.img",
+        "photo.jpg",
+    ];
+    inside("/dev/vda1", "vfat", "rw", |dir| {
+        for name in old {
+            put(&format!("{dir}/{name}"), "old");
+        }
+        put(&format!("{dir}/limine.conf"), "/Old\n");
+    });
+    old_home();
+    let elsewhere = Path::new("/mnt/another/config");
+    inside("/dev/vdb1", "ext4", "rw", |dir| {
+        let settings = format!("{dir}/ana/.config");
+        fs::remove_dir_all(&settings).unwrap();
+        symlink(elsewhere, &settings).unwrap();
+        sh("chown", &["-h", "1234:1234", &settings]);
+    });
+
+    let mut draft = draft();
+    let disk = &mut draft.disks[0];
+    disk.set_mount(1, Some("/boot".into())).unwrap();
+    disk.format(2, FsKind::Btrfs, None).unwrap();
+    disk.set_mount(2, Some("/".into())).unwrap();
+    draft.disks[1].set_mount(1, Some("/home".into())).unwrap();
+    let mut plan = plan_for(draft);
+    plan.cpu = read_machine(Path::new("/")).cpu;
+    plan.user.reuse = Some(Owner {
+        uid: 1234,
+        gid: 1234,
+    });
+    let mut cut = false;
+    let outcome = lab.install(&plan, Step::Partitions, &mut |event| {
+        if let Event::Line(line) = &event
+            && line.contains("installing linux-firmware")
+            && !cut
+        {
+            cut = true;
+            sh("pkill", &["-KILL", "-x", "pacman"]);
+        }
+        show(event);
+    });
+    println!("{outcome:?}");
+    assert!(cut);
+    assert!(matches!(
+        outcome,
+        Outcome::Stopped {
+            step: Step::Base,
+            ..
+        }
+    ));
+    assert_eq!(
+        lab.install(&plan, Step::Base, &mut show),
+        Outcome::Installed
+    );
+    inside("/dev/vda2", "btrfs", "ro,subvol=/@", |root| {
+        // made by a program that runs when everything is unpacked
+        let certificates = format!("{root}/etc/ssl/certs/ca-certificates.crt");
+        assert!(fs::metadata(certificates).unwrap().len() > 100_000);
+        let database = format!("{root}/var/lib/pacman");
+        sh("pacman", &["--root", root, "--dbpath", &database, "-Dkq"]);
+        let extra = sh("find", &[&format!("{root}/etc"), "-name", "*.pacnew"]);
+        assert_eq!(extra, "");
+    });
+    inside("/dev/vda1", "vfat", "ro", |dir| {
+        let read = |name: &str| fs::read(format!("{dir}/{name}")).unwrap();
+        assert_eq!(read("photo.jpg"), b"old");
+        assert!(old[..3].iter().all(|name| read(name) != b"old"));
+    });
+    inside("/dev/vdb1", "ext4", "ro", |dir| {
+        let names = fs::read_dir(format!("{dir}/ana")).unwrap().flatten();
+        let aside = names.filter(|f| f.file_name().to_string_lossy().starts_with(".config.bak-"));
+        let aside: Vec<_> = aside.map(|f| fs::read_link(f.path()).unwrap()).collect();
+        assert_eq!(aside, [elsewhere]);
+    });
+}
+
 #[test]
 #[ignore = "needs a virtual machine"]
 fn a_cut_network_can_be_retried() {

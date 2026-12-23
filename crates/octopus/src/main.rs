@@ -1,4 +1,5 @@
-use std::io::{self, IsTerminal};
+use std::fs::File;
+use std::io::{self, IsTerminal, Write};
 use std::os::unix::fs::MetadataExt;
 use std::panic;
 use std::path::Path;
@@ -23,7 +24,7 @@ use octopus_core::draft::{Action, Draft};
 use octopus_core::ops::partition_node;
 use octopus_core::plan::InstallPlan;
 use octopus_system::apply::restore;
-use octopus_system::journal::{Journal, KeepAwake, Outcome, install};
+use octopus_system::journal::{Journal, KeepAwake, Outcome, claim, install};
 use octopus_system::machine::{live_keyboard, read_machine, timezones};
 use octopus_system::peek::{
     HomeFolder, PeekError, detect_locks, list_subvolumes, peek, read_homes, release,
@@ -68,7 +69,7 @@ fn main() -> ExitCode {
     match start(args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("octopus: {error}");
+            say(&format!("octopus: {error}"));
             ExitCode::FAILURE
         }
     }
@@ -101,6 +102,10 @@ fn start(args: Args) -> Result<(), String> {
         hook(info);
     }));
     let result = session.run(&mut terminal, &mut app);
+    if terminal.show_cursor().is_err() {
+        // it would try once more, and end the program when it fails
+        std::mem::forget(terminal);
+    }
     close_terminal();
     session.close(app.has_started())?;
     if result? == End::Reboot {
@@ -108,6 +113,11 @@ fn start(args: Args) -> Result<(), String> {
         reboot.map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// `println!` would end the program if the terminal was closed.
+fn say(text: &str) {
+    let _ = writeln!(io::stderr(), "{text}");
 }
 
 fn is_root() -> bool {
@@ -122,11 +132,25 @@ fn open_terminal() -> io::Result<DefaultTerminal> {
 
 fn close_terminal() {
     let _ = execute!(io::stdout(), DisableMouseCapture);
-    ratatui::restore();
+    let _ = ratatui::try_restore();
 }
 
 fn hold<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Draws, and waits a moment for something to happen.
+fn next(terminal: &mut DefaultTerminal, app: &App) -> io::Result<Option<Msg>> {
+    terminal.draw(|frame| draw(frame, app))?;
+    if !event::poll(Duration::from_millis(50))? {
+        return Ok(None);
+    }
+    Ok(match event::read()? {
+        Event::Key(key) if key.kind != KeyEventKind::Release => Some(Msg::Key(key)),
+        Event::Mouse(mouse) => Some(Msg::Mouse(mouse)),
+        Event::Resize(width, height) => Some(Msg::Resize(width, height)),
+        _ => None,
+    })
 }
 
 #[derive(PartialEq, Eq)]
@@ -145,6 +169,8 @@ struct Session {
     password: Option<Arc<Secret>>,
     workers: Vec<JoinHandle<()>>,
     installing: Option<JoinHandle<()>>,
+    /// Nobody else can open the program while this exists.
+    _claim: Option<File>,
 }
 
 impl Session {
@@ -154,7 +180,19 @@ impl Session {
             let registered = signal_hook::flag::register(signal, Arc::clone(&stop));
             registered.map_err(|e| e.to_string())?;
         }
+        let mut mine = None;
+        if mode != Mode::Demo {
+            mine = claim(Path::new(STATE)).map_err(|e| format!("{STATE}: {e}"))?;
+            if mine.is_none() {
+                return Err(
+                    "ya está abierto. Si cerraste su terminal, está terminando el paso \
+                            en marcha: probá de nuevo en unos minutos"
+                        .into(),
+                );
+            }
+        }
         Ok(Self {
+            _claim: mine,
             mode,
             catalog: Catalog::embedded().map_err(|e| e.to_string())?,
             journal: None,
@@ -199,16 +237,21 @@ impl Session {
         let size = terminal.size().map_err(text)?;
         app.update(Msg::Resize(size.width, size.height));
         loop {
-            terminal.draw(|frame| draw(frame, app)).map_err(text)?;
             let mut effects = Vec::new();
-            if event::poll(Duration::from_millis(50)).map_err(text)? {
-                let msg = match event::read().map_err(text)? {
-                    Event::Key(key) if key.kind != KeyEventKind::Release => Some(Msg::Key(key)),
-                    Event::Mouse(mouse) => Some(Msg::Mouse(mouse)),
-                    Event::Resize(width, height) => Some(Msg::Resize(width, height)),
-                    _ => None,
-                };
-                effects.extend(msg.and_then(|msg| app.update(msg)));
+            if self.stop.load(Ordering::Relaxed) {
+                // what is running still has to end
+                if self.installing.is_none() {
+                    return Ok(End::Quit);
+                }
+                let _ = terminal.draw(|frame| draw(frame, app));
+                thread::sleep(Duration::from_millis(50));
+            } else {
+                match next(terminal, app) {
+                    Ok(msg) => effects.extend(msg.and_then(|msg| app.update(msg))),
+                    Err(error) if io::stdout().is_terminal() => return Err(text(error)),
+                    // it was closed, and the signal may be for the shell alone
+                    Err(_) => self.stop.store(true, Ordering::Relaxed),
+                }
             }
             let died = self.collect();
             while let Ok(msg) = receiver.try_recv() {
@@ -240,9 +283,6 @@ impl Session {
                     effect => self.work(effect, app, &sender),
                 }
             }
-            if self.stop.load(Ordering::Relaxed) && self.installing.is_none() {
-                return Ok(End::Quit);
-            }
         }
     }
 
@@ -263,7 +303,7 @@ impl Session {
     fn close(&mut self, started: bool) -> Result<(), String> {
         if let Some(installing) = self.installing.take() {
             self.stop.store(true, Ordering::Relaxed);
-            println!("Terminando el paso en marcha…");
+            say("Terminando el paso en marcha…");
             let _ = installing.join();
         }
         let _one = hold(&LOOKING);

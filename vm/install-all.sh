@@ -32,13 +32,15 @@ together() { printf '%s\n' "$@" | xargs -P 3 -I{} bash -c 'one {}' || bad=1; }
 bad=0
 together \
     'install pc this_pc' \
+    'install old over_an_old_system' \
     'install two on_two_empty_disks' \
     'install killed killed_at_every_step' \
     'install cut a_cut_network_can_be_retried' \
     'install missing a_missing_package_touches_nothing' \
     'install full a_full_disk_says_so' \
     'install closed a_closed_terminal_leaves_whole_tables'
-together 'boot pc normal' 'boot pc lts' 'boot pc no_home' 'boot pc windows' 'boot two automatic'
+together 'boot pc normal' 'boot pc lts' 'boot pc no_home' 'boot pc windows' 'boot two automatic' \
+    'boot old normal'
 together 'install pc renew_boot'
 together 'boot pc renewed'
 
