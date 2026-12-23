@@ -5,6 +5,15 @@ lint:
     cargo clippy --workspace --all-targets -- -D warnings
     cargo fmt --check
 
+# the command that opens it, against a pretend GitHub
+launcher:
+    shellcheck install.sh release/*.sh vm/*.sh
+    release/test_install.py
+
+# what gets published, in dist/
+dist:
+    release/build.sh
+
 vm:
     vm/run.sh
 

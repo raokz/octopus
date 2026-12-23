@@ -47,6 +47,9 @@ const LISTS_DIR: &str = "/run/octopus/lists";
 /// Where the new system is mounted.
 const TARGET: &str = "/mnt";
 
+/// It ended badly after showing itself. `install.sh` tells how to come back.
+const FAILED_OPEN: u8 = 3;
+
 /// A server that was just updated needs a moment.
 const RETRY_WAIT: Duration = Duration::from_secs(10);
 
@@ -70,16 +73,20 @@ struct Args {
 
 fn main() -> ExitCode {
     let args = Args::parse();
-    match start(args) {
+    let mut opened = false;
+    match start(args, &mut opened) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             say(&format!("octopus: {error}"));
+            if opened {
+                return ExitCode::from(FAILED_OPEN);
+            }
             ExitCode::FAILURE
         }
     }
 }
 
-fn start(args: Args) -> Result<(), String> {
+fn start(args: Args, opened: &mut bool) -> Result<(), String> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("hace falta una terminal".into());
     }
@@ -106,6 +113,7 @@ fn start(args: Args) -> Result<(), String> {
     }
 
     let mut terminal = open_terminal().map_err(|e| e.to_string())?;
+    *opened = true;
     // `ratatui` restores the terminal on a panic, but not the mouse.
     let hook = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
