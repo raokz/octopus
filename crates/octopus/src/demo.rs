@@ -7,6 +7,7 @@ use octopus_core::fixtures::{home_hdd, windows_nvme};
 use octopus_core::plan::Owner;
 use octopus_core::size::GIB;
 use octopus_system::journal::Outcome;
+use octopus_system::live::BootDisks;
 use octopus_system::peek::{HomeFolder, PeekResult};
 use octopus_system::preflight::Resolved;
 use octopus_system::probe::Probe;
@@ -17,7 +18,7 @@ use crate::app::{Effect, Msg};
 pub fn disks() -> Probe {
     Probe {
         disks: vec![windows_nvme(), home_hdd()],
-        hidden_boot_disk: None,
+        boot: BootDisks::default(),
         unreadable: Vec::new(),
     }
 }

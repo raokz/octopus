@@ -8,6 +8,7 @@ use octopus_core::plan::{CpuLevel, InstallPlan};
 use octopus_core::size::{GIB, MIB};
 use thiserror::Error;
 
+use crate::live::keys_ready;
 use crate::peek::peek;
 use crate::runner::{Cmd, CommandRunner, RunError};
 
@@ -36,6 +37,10 @@ pub struct Resolved {
 pub enum PreflightError {
     #[error("there is no internet")]
     Offline,
+    #[error("the plan writes to a disk that is not virtual")]
+    NotVirtual,
+    #[error("the keys of the live system are not ready: {0}")]
+    Keys(String),
     #[error("the servers do not answer: {0}")]
     Servers(String),
     #[error("packages that do not exist: {}", .0.join(", "))]
@@ -84,6 +89,7 @@ pub fn resolve(
     packages: &[String],
     dir: &Path,
 ) -> Result<Resolved, PreflightError> {
+    keys_ready(runner).map_err(|e| PreflightError::Keys(e.reason()))?;
     let lists = dir.join("db");
     let nothing = dir.join("no-packages");
     for folder in [&lists, &nothing] {
@@ -198,12 +204,25 @@ mod tests {
                 })
             })
             .accept("pacman")
+            .when(|cmd| {
+                // as in an installed system
+                let missing = Output {
+                    status: 1,
+                    ..Output::default()
+                };
+                (cmd.to_string() == "systemctl cat pacman-init.service").then_some(missing)
+            })
+    }
+    fn check_all(runner: &FakeRunner) -> Result<Resolved, PreflightError> {
+        let dir = tempfile::tempdir().unwrap();
+        let sources = prepare_sources(dir.path(), CpuLevel::Znver4).unwrap();
+        resolve(runner, &sources, &names(&["base"]), dir.path())
     }
     fn try_resolve(runner: &FakeRunner) -> Result<Resolved, PreflightError> {
         let dir = tempfile::tempdir().unwrap();
         let sources = prepare_sources(dir.path(), CpuLevel::Znver4).unwrap();
         let result = resolve(runner, &sources, &names(&["kitty", "base"]), dir.path());
-        for call in runner.calls() {
+        for call in runner.calls().iter().filter(|c| c.program == "pacman") {
             for option in ["--config", "--dbpath", "--cachedir"] {
                 let at = call.args.iter().position(|a| a == option).unwrap();
                 assert!(
@@ -251,6 +270,40 @@ mod tests {
         );
         let runner = answer("pacman -Sp", 1, "", "error: something else");
         assert!(matches!(try_resolve(&runner), Err(PreflightError::Run(_))));
+    }
+    #[test]
+    fn waits_for_the_keys_of_the_live_system() {
+        let runner = answer("pacman -Sp", 0, "core/base 5\n", "")
+            .on("systemctl cat pacman-init.service", 0, "[Unit]", "")
+            .on("systemctl start pacman-init.service", 0, "", "");
+        check_all(&runner).unwrap();
+        let lines = runner.lines();
+        let at = |start: &str| lines.iter().position(|l| l.starts_with(start)).unwrap();
+        assert!(at("systemctl start") < at("pacman -Sy"), "{lines:?}");
+
+        let runner = answer("pacman -Sp", 0, "", "")
+            .on("systemctl cat pacman-init.service", 0, "[Unit]", "")
+            .on("systemctl start pacman-init.service", 1, "", "no entropy");
+        assert_eq!(
+            check_all(&runner),
+            Err(PreflightError::Keys("no entropy".into()))
+        );
+    }
+    #[test]
+    fn a_system_without_that_unit_goes_on() {
+        let runner = answer("pacman -Sp", 0, "core/base 5\n", "").on(
+            "systemctl cat pacman-init.service",
+            1,
+            "",
+            "No files found",
+        );
+        check_all(&runner).unwrap();
+        assert!(
+            !runner
+                .lines()
+                .iter()
+                .any(|l| l.starts_with("systemctl start"))
+        );
     }
     #[test]
     fn a_second_server_is_asked_before_giving_up() {

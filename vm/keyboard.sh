@@ -30,7 +30,7 @@ tmux() { command tmux -u -L octopus "$@"; }
 screen() { tmux capture-pane -p; }
 see() {
     for _ in $(seq $(($2 * 4))); do
-        screen | grep -q "$1" && return
+        grep -q "$1" <<<"$(screen)" && return
         sleep .25
     done
     echo "never saw: $1"
@@ -104,6 +104,6 @@ see 'Listo' 900
 screen
 press q
 see 'exit 0' 20
-! findmnt /mnt >/dev/null
+if findmnt /mnt >/dev/null; then exit 1; fi
 ls /run/octopus
 echo KEYBOARD-OK

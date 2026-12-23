@@ -10,6 +10,7 @@ use octopus_core::history::History;
 use octopus_core::plan::Owner;
 use octopus_core::rules::can_continue;
 use octopus_system::apply::Backup;
+use octopus_system::apply::is_virtual_disk;
 use octopus_system::journal::{Outcome, Unfinished};
 use octopus_system::peek::{HomeFolder, PeekError, PeekResult};
 use octopus_system::preflight::{PreflightError, Resolved};
@@ -136,8 +137,21 @@ pub enum Mode {
     Real,
     /// Real disks, but it stops after the checks.
     DryRun,
+    /// The same, because it does not install on such a computer yet.
+    Preview,
     /// Nothing is real.
     Demo,
+}
+
+impl Mode {
+    pub fn choose(demo: bool, dry_run: bool, virtual_machine: bool, disks: &[&str]) -> Self {
+        match (demo, dry_run) {
+            (true, _) => Self::Demo,
+            (_, true) => Self::DryRun,
+            _ if virtual_machine && disks.iter().any(|disk| is_virtual_disk(disk)) => Self::Real,
+            _ => Self::Preview,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -186,6 +200,8 @@ pub struct App {
     pub(crate) theme: Theme,
     pub(crate) size: (u16, u16),
     unreadable: Vec<Unreadable>,
+    /// The stick of the live system may be among the disks.
+    pub(crate) unknown_stick: bool,
     pub(crate) mode: Mode,
     ticket: u32,
 }
@@ -194,6 +210,7 @@ impl App {
     pub fn new(probe: Probe, setup: Setup) -> Self {
         Self {
             unreadable: probe.unreadable,
+            unknown_stick: probe.boot.unknown,
             screen: Screen::Locale,
             setup,
             ..Self::for_draft(Draft::from_disks(probe.disks))
@@ -220,6 +237,7 @@ impl App {
             theme: Theme::basic(),
             size: (80, 24),
             unreadable: Vec::new(),
+            unknown_stick: false,
             mode: Mode::Real,
             ticket: 0,
         }
@@ -317,6 +335,7 @@ impl App {
             }
             Msg::Rescanned(Ok(probe)) => {
                 self.unreadable = probe.unreadable;
+                self.unknown_stick = probe.boot.unknown;
                 self.history = History::new(Draft::from_disks(probe.disks));
                 self.dialog = None;
                 self.focus = Focus::Disks;
@@ -434,8 +453,15 @@ impl App {
             self.say("No se tocó ningún disco. Con F5 se prueba de nuevo.");
             return None;
         }
-        if self.mode == Mode::DryRun {
-            self.say("Es una prueba: no escribe en ningún disco. Hasta acá llega.");
+        let why = match self.mode {
+            Mode::Real | Mode::Demo => None,
+            Mode::DryRun => Some("Es una prueba: no escribe en ningún disco. Hasta acá llega."),
+            Mode::Preview => {
+                Some("Por ahora instala solo en máquinas virtuales, en discos VirtIO (/dev/vda).")
+            }
+        };
+        if let Some(why) = why {
+            self.say(why);
             return None;
         }
         let from = Step::Partitions;

@@ -2,6 +2,7 @@
 
 pub mod apply;
 pub mod journal;
+pub mod live;
 pub mod machine;
 pub mod peek;
 pub mod preflight;

@@ -144,6 +144,10 @@ fn disk_list<'a>(app: &App, area: Rect) -> (Vec<(Option<usize>, Line<'a>)>, usiz
     let width = usize::from(area.width);
     let mut lines = Vec::new();
     let mut last_wanted = 0;
+    if app.unknown_stick {
+        let pieces = text::wrap(text::UNKNOWN_STICK, width, 0).into_iter();
+        lines.extend(pieces.map(|piece| (None, Line::styled(piece, app.theme.lost))));
+    }
     for (index, d) in app.draft().disks.iter().enumerate() {
         let disk = &d.disk;
         let selected = index == app.disk;

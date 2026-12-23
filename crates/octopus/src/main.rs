@@ -21,10 +21,11 @@ use octopus::wizard::Setup;
 use octopus_core::component::Catalog;
 use octopus_core::disk::Disk;
 use octopus_core::draft::{Action, Draft};
-use octopus_core::ops::partition_node;
+use octopus_core::ops::{operations, partition_node};
 use octopus_core::plan::InstallPlan;
-use octopus_system::apply::restore;
+use octopus_system::apply::{on_virtual_disks, restore};
 use octopus_system::journal::{Journal, KeepAwake, Outcome, claim, install};
+use octopus_system::live::{is_virtual_machine, missing_tools};
 use octopus_system::machine::{live_keyboard, read_machine, timezones};
 use octopus_system::peek::{
     HomeFolder, PeekError, detect_locks, list_subvolumes, peek, read_homes, release,
@@ -46,6 +47,12 @@ const LISTS_DIR: &str = "/run/octopus/lists";
 /// Where the new system is mounted.
 const TARGET: &str = "/mnt";
 
+/// It ended badly after showing itself. `install.sh` tells how to come back.
+const FAILED_OPEN: u8 = 3;
+
+/// A server that was just updated needs a moment.
+const RETRY_WAIT: Duration = Duration::from_secs(10);
+
 /// Held while a partition is open to look inside: there is one place to mount
 /// them, and the program must not end in the middle.
 static LOOKING: Mutex<()> = Mutex::new(());
@@ -66,35 +73,50 @@ struct Args {
 
 fn main() -> ExitCode {
     let args = Args::parse();
-    match start(args) {
+    let mut opened = false;
+    match start(args, &mut opened) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             say(&format!("octopus: {error}"));
+            if opened {
+                return ExitCode::from(FAILED_OPEN);
+            }
             ExitCode::FAILURE
         }
     }
 }
 
-fn start(args: Args) -> Result<(), String> {
+fn start(args: Args, opened: &mut bool) -> Result<(), String> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("hace falta una terminal".into());
     }
     if !args.demo && !is_root() {
         return Err("hay que abrirlo con sudo. Para ver un ejemplo sin discos: --demo".into());
     }
-    let mode = match (args.demo, args.dry_run) {
-        (true, _) => Mode::Demo,
-        (_, true) => Mode::DryRun,
-        _ => Mode::Real,
-    };
-    let mut session = Session::new(mode)?;
+    let mut virtual_machine = false;
+    if !args.demo {
+        let missing = missing_tools(&std::env::var_os("PATH").unwrap_or_default());
+        if !missing.is_empty() {
+            let missing = missing.join(", ");
+            return Err(format!(
+                "faltan programas en este sistema: {missing}. ¿Es la ISO oficial de CachyOS?"
+            ));
+        }
+        virtual_machine = is_virtual_machine(&RealRunner);
+    }
+    let choose = |disks: &[&str]| Mode::choose(args.demo, args.dry_run, virtual_machine, disks);
+    // as if it could install, until the disks are known
+    let mut session = Session::new(choose(&["/dev/vda"]))?;
     let mut app = session.open()?;
-    app.set_mode(mode);
+    let disks = app.draft().disks.iter().map(|d| d.disk.path.as_str());
+    session.mode = choose(&disks.collect::<Vec<_>>());
+    app.set_mode(session.mode);
     if std::env::var("COLORTERM").is_ok_and(|c| c == "truecolor" || c == "24bit") {
         app.set_theme(Theme::true_color());
     }
 
     let mut terminal = open_terminal().map_err(|e| e.to_string())?;
+    *opened = true;
     // `ratatui` restores the terminal on a panic, but not the mouse.
     let hook = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
@@ -339,6 +361,7 @@ impl Session {
         let catalog = self.catalog.clone();
         let backups = app.to_restore();
         let journal = self.journal.clone();
+        let real = self.mode == Mode::Real;
         self.workers.push(thread::spawn(move || {
             send(match effect {
                 Effect::Peek { disk, number } => Msg::Peeked(look_inside(&draft, disk, number)),
@@ -355,6 +378,9 @@ impl Session {
                     Msg::Subvolumes(list_subvolumes(&RealRunner, &node, Path::new(MOUNT_DIR)))
                 }
                 Effect::Check => match plan {
+                    Some(plan) if real && !on_virtual_disks(&operations(&plan.draft)) => {
+                        Msg::Checked(Err(PreflightError::NotVirtual))
+                    }
                     Some(plan) => Msg::Checked(check(&plan, &catalog)),
                     None => return,
                 },
@@ -415,6 +441,8 @@ impl Session {
                 sources: &sources,
                 target: Path::new(TARGET),
                 state: Path::new(STATE),
+                retry_wait: RETRY_WAIT,
+                stop: &stop,
             };
             let mut tell = |event| send(Msg::Installing(event));
             let outcome = install(&context, from, &mut hold(&journal), &stop, &mut tell);

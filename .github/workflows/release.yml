@@ -1,0 +1,32 @@
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # to know what is in main
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: release/check-tag.sh "$TAG"
+      - run: release/build.sh
+      - run: test "$(dist/octopus --version)" = "octopus ${TAG#v}"
+      # nobody sees it until the three files are there
+      - run: |
+          gh release create "$TAG" --draft --verify-tag --title "Octopus $TAG" --generate-notes dist/*
+          gh release edit "$TAG" --draft=false --latest
+        env:
+          GH_TOKEN: ${{ github.token }}

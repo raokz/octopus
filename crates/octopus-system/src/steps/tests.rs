@@ -11,6 +11,7 @@ use crate::apply::tests::{after, fixed, formats, happy, sees, virtual_ready};
 use crate::runner::Output;
 use crate::runner::fake::FakeRunner;
 
+static NEVER: AtomicBool = AtomicBool::new(false);
 pub const PASSWORD: &str = "a:b'c ñ";
 const WINDOWS: &str = "00000000-0000-4000-8000-000000000001";
 
@@ -121,6 +122,8 @@ impl World {
             sources: &self.sources,
             target: leak(self.target()),
             state: leak(self.state()),
+            retry_wait: Duration::ZERO,
+            stop: &NEVER,
         }
     }
     pub fn run(&self, runner: &FakeRunner, step: Step) -> Result<Vec<Failed>, StepError> {
@@ -189,8 +192,15 @@ impl Programs {
                 add(&mounted, &format!("{node} {folder}\n"));
                 good("")
             }
+            ("pkill", _) => bad(""), // nothing was running
             ("umount", _) => match self.remembered("umount-fails") {
-                Some(why) => bad(why),
+                Some(why) => {
+                    if let Some(rest) = why.strip_prefix("once: ") {
+                        fs::remove_file(self.fake.join("umount-fails")).unwrap();
+                        return Some(bad(rest));
+                    }
+                    bad(why)
+                }
                 None => {
                     fs::remove_file(mounted).unwrap();
                     good("")
@@ -209,7 +219,13 @@ impl Programs {
                 _ => good("enabled\n"),
             },
             ("pacstrap", _) => match self.remembered("pacstrap-fails") {
-                Some(why) => bad(why),
+                Some(why) => {
+                    if let Some(rest) = why.strip_prefix("once: ") {
+                        fs::remove_file(self.fake.join("pacstrap-fails")).unwrap();
+                        return Some(bad(rest));
+                    }
+                    bad(why)
+                }
                 None => {
                     self.unpack();
                     good("installing base\n")
@@ -533,6 +549,79 @@ fn base_can_be_repeated() {
     assert!(!world.exists("etc/passwd.pacnew"));
     assert!(world.exists("home/ana/x") && world.exists("etc/vconsole.conf"));
     world.run(&world.later(), Step::Base).unwrap();
+}
+
+const NOT_THERE: &str = "error: failed to commit transaction (failed to retrieve some files)";
+
+/// How many times it asked for the packages, and what happened.
+fn install_failing(why: &str) -> (usize, usize, Result<Vec<Failed>, StepError>) {
+    let world = World::before(Step::Base);
+    world.fake("pacstrap-fails", why);
+    let runner = world.later();
+    let mut again = 0;
+    let result = run_step(&world.ctx(&runner), Step::Base, &mut |event| {
+        again += usize::from(event == Event::Again);
+    });
+    (starting(&runner.lines(), "pacstrap").len(), again, result)
+}
+#[test]
+fn a_download_that_fails_is_tried_again() {
+    let (tries, again, result) = install_failing(&format!("once: {NOT_THERE}"));
+    assert_eq!((tries, again), (2, 1));
+    result.unwrap();
+}
+#[test]
+fn it_gives_up_after_three_tries() {
+    let (tries, again, result) = install_failing(NOT_THERE);
+    assert_eq!((tries, again), (3, 2));
+    assert!(matches!(result, Err(StepError::Run(_))));
+}
+#[test]
+fn other_failures_are_not_repeated() {
+    let (tries, again, result) =
+        install_failing("error: failed to commit transaction (conflicting files)");
+    assert_eq!((tries, again), (1, 0));
+    assert!(result.is_err());
+}
+#[test]
+fn asking_to_stop_ends_the_wait() {
+    let world = World::before(Step::Base);
+    world.fake("pacstrap-fails", NOT_THERE);
+    let (runner, stop) = (world.later(), AtomicBool::new(false));
+    let ctx = Context {
+        retry_wait: Duration::from_secs(60),
+        stop: &stop,
+        ..world.ctx(&runner)
+    };
+    let start = std::time::Instant::now();
+    let result = run_step(&ctx, Step::Base, &mut |event| {
+        stop.fetch_or(event == Event::Again, std::sync::atomic::Ordering::Relaxed);
+    });
+    assert!(result.is_err() && start.elapsed() < Duration::from_secs(1));
+    assert_eq!(starting(&runner.lines(), "pacstrap").len(), 1);
+}
+#[test]
+fn nothing_is_left_open_in_the_new_system() {
+    let world = World::before(Step::Configure);
+    let runner = world.later();
+    let target = world.target();
+    let agent = format!(
+        "pkill --full ^(gpg-agent|keyboxd|dirmngr|scdaemon) .*--homedir {}/+etc/pacman\\.d/gnupg",
+        target.display().to_string().replace('.', "\\.")
+    );
+    unmount(&runner, &target).unwrap();
+    let lines = runner.lines();
+    let end = lines.iter().position(|l| *l == agent);
+    let umount = lines.iter().position(|l| l.starts_with("umount"));
+    assert!(end.unwrap() < umount.unwrap(), "{lines:#?}");
+}
+#[test]
+fn a_program_that_is_ending_does_not_stop_the_unmounting() {
+    let world = World::before(Step::Configure);
+    world.fake("umount-fails", "once: umount: /mnt: target is busy.");
+    let runner = world.later();
+    unmount(&runner, &world.target()).unwrap();
+    assert_eq!(starting(&runner.lines(), "umount").len(), 2);
 }
 
 #[test]

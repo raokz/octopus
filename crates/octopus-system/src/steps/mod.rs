@@ -3,6 +3,9 @@
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::thread::sleep;
+use std::time::Duration;
 
 use octopus_core::component::Catalog;
 use octopus_core::ops::operations;
@@ -59,12 +62,18 @@ pub struct Context<'a> {
     pub target: &'a Path,
     /// What the installer remembers, outside of the new system.
     pub state: &'a Path,
+    /// Before downloading again.
+    pub retry_wait: Duration,
+    /// Someone asked the program to end.
+    pub stop: &'a AtomicBool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     Started(Step),
     Line(String),
+    /// A download failed, and what was missing is asked for once more.
+    Again,
     Disk(Progress),
     Finished(Step),
 }
@@ -135,11 +144,37 @@ pub fn run_step(ctx: &Context, step: Step, tell: Tell) -> Result<Vec<Failed>, St
 }
 
 pub fn unmount(runner: &dyn CommandRunner, target: &Path) -> Result<(), RunError> {
-    if is_mounted(runner, target)? {
-        let target = target.to_string_lossy();
-        runner.check(&Cmd::new("umount", &["--recursive", &target]))?;
+    if !is_mounted(runner, target)? {
+        return Ok(());
     }
-    Ok(())
+    end_key_agent(runner, target);
+    let umount = Cmd::new("umount", &["--recursive", &target.to_string_lossy()]);
+    // something that is ending takes a moment to let go
+    for _ in 0..10 {
+        match runner.check(&umount) {
+            Err(error) if error.reason().contains("busy") => sleep(Duration::from_millis(200)),
+            other => return other.map(drop),
+        }
+    }
+    runner.check(&umount).map(drop)
+}
+
+/// `pacstrap -K` leaves a program of `gpg` running, with files open in the new
+/// system. It is found by its arguments: `gpgconf` looks for it by the exact
+/// spelling of the folder, which has two slashes in the middle.
+fn end_key_agent(runner: &dyn CommandRunner, target: &Path) {
+    let target: String = target
+        .to_string_lossy()
+        .chars()
+        .flat_map(|c| {
+            let escape = !(c.is_alphanumeric() || matches!(c, '/' | '_' | '-'));
+            escape.then_some('\\').into_iter().chain([c])
+        })
+        .collect();
+    let agents = "^(gpg-agent|keyboxd|dirmngr|scdaemon)";
+    let pattern = format!("{agents} .*--homedir {target}/+etc/pacman\\.d/gnupg");
+    // 1 is that there was none
+    let _ = runner.run(&Cmd::new("pkill", &["--full", &pattern]));
 }
 
 /// The first folder that does not have its partition.

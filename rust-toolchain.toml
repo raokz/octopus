@@ -1,4 +1,5 @@
 [toolchain]
 channel = "1.100.1"
 components = ["clippy", "rustfmt"]
+targets = ["x86_64-unknown-linux-musl"] # what is published
 profile = "minimal"

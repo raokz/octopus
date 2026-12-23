@@ -7,15 +7,14 @@ use octopus_core::size::MIB;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use crate::live::{BootDisks, boot_disks};
 use crate::runner::{Cmd, CommandRunner, RunError};
-
-const BOOT_MOUNT: &str = "/run/archiso/bootmnt";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Probe {
     pub disks: Vec<Disk>,
-    /// The stick this system booted from. It is left out of `disks`.
-    pub hidden_boot_disk: Option<String>,
+    /// They are left out of `disks`.
+    pub boot: BootDisks,
     pub unreadable: Vec<Unreadable>,
 }
 
@@ -28,17 +27,17 @@ pub struct Unreadable {
 }
 
 #[derive(Deserialize)]
-struct Lsblk {
-    blockdevices: Vec<Device>,
+pub(crate) struct Lsblk {
+    pub(crate) blockdevices: Vec<Device>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
-struct Device {
+pub(crate) struct Device {
     name: String,
-    path: String,
+    pub(crate) path: String,
     #[serde(rename = "type")]
-    kind: String,
+    pub(crate) kind: String,
     #[serde(default)]
     size: u64,
     model: Option<String>,
@@ -53,11 +52,18 @@ struct Device {
     #[serde(default)]
     log_sec: u64,
     fstype: Option<String>,
-    label: Option<String>,
+    pub(crate) label: Option<String>,
+    pub(crate) uuid: Option<String>,
     #[serde(default)]
     mountpoints: Vec<Option<String>>,
     #[serde(default)]
-    children: Vec<Device>,
+    pub(crate) children: Vec<Device>,
+}
+
+impl Device {
+    pub(crate) fn is_removable(&self) -> bool {
+        self.rm || self.tran.as_deref() == Some("usb")
+    }
 }
 
 #[derive(Deserialize)]
@@ -100,13 +106,13 @@ pub(crate) fn lsblk() -> Cmd {
 }
 
 pub fn probe(runner: &dyn CommandRunner) -> Result<Probe, RunError> {
-    let hidden_boot_disk = boot_disk(runner)?;
+    let boot = boot_disks(runner)?;
     let devices: Lsblk = json(runner, &lsblk())?;
     let shown = devices
         .blockdevices
         .iter()
         .filter(|d| d.kind == "disk" && d.size > 0 && !d.name.starts_with("zram"))
-        .filter(|d| hidden_boot_disk.as_ref() != Some(&d.path));
+        .filter(|d| !boot.paths.contains(&d.path));
     let mut disks = Vec::new();
     let mut unreadable = Vec::new();
     for device in shown {
@@ -129,35 +135,9 @@ pub fn probe(runner: &dyn CommandRunner) -> Result<Probe, RunError> {
     });
     Ok(Probe {
         disks,
-        hidden_boot_disk,
+        boot,
         unreadable,
     })
-}
-
-/// The physical disk behind the live system. Ventoy puts a mapped device in between.
-fn boot_disk(runner: &dyn CommandRunner) -> Result<Option<String>, RunError> {
-    let findmnt = Cmd::new(
-        "findmnt",
-        &["--noheadings", "--output", "SOURCE", BOOT_MOUNT],
-    );
-    let found = runner.run(&findmnt)?;
-    let source = found.stdout.trim();
-    if found.status != 0 || source.is_empty() {
-        return Ok(None);
-    }
-    let inverse = Cmd::new(
-        "lsblk",
-        &["--json", "--inverse", "--output", "NAME,PATH,TYPE", source],
-    );
-    let tree: Lsblk = json(runner, &inverse)?;
-    Ok(tree.blockdevices.iter().find_map(find_disk))
-}
-
-fn find_disk(device: &Device) -> Option<String> {
-    if device.kind == "disk" {
-        return Some(device.path.clone());
-    }
-    device.children.iter().find_map(find_disk)
 }
 
 fn read_disk(runner: &dyn CommandRunner, device: &Device) -> Result<Disk, RunError> {
@@ -167,7 +147,6 @@ fn read_disk(runner: &dyn CommandRunner, device: &Device) -> Result<Disk, RunErr
     } else {
         device.log_sec
     };
-    let usb = device.tran.as_deref() == Some("usb");
     Ok(Disk {
         id: DiskId {
             model: text(&device.model),
@@ -181,7 +160,7 @@ fn read_disk(runner: &dyn CommandRunner, device: &Device) -> Result<Disk, RunErr
             _ if device.rota => DiskKind::Hdd,
             _ => DiskKind::Ssd,
         },
-        removable: device.rm || usb,
+        removable: device.is_removable(),
         health: health(runner, &device.path),
         content: device.fstype.as_deref().map(|fs| Content {
             fs: fs_kind(fs),
@@ -295,7 +274,10 @@ fn health(runner: &dyn CommandRunner, path: &str) -> Health {
     }
 }
 
-fn json<T: DeserializeOwned>(runner: &dyn CommandRunner, cmd: &Cmd) -> Result<T, RunError> {
+pub(crate) fn json<T: DeserializeOwned>(
+    runner: &dyn CommandRunner,
+    cmd: &Cmd,
+) -> Result<T, RunError> {
     let output = runner.check(cmd)?;
     serde_json::from_str(&output.stdout).map_err(|e| RunError::Parse {
         cmd: cmd.to_string(),
@@ -320,6 +302,7 @@ pub(crate) mod tests {
     fn base() -> FakeRunner {
         FakeRunner::default()
             .on(&lsblk().to_string(), 0, LSBLK, "")
+            .on(LIVE, 1, "", "")
             .on("sfdisk --json /dev/nvme0n1", 0, NVME, "")
             .on("sfdisk --json /dev/sdb", 0, SDB, "")
             .on("smartctl --json --health /dev/nvme0n1", 0, GOOD, "")
@@ -334,6 +317,7 @@ pub(crate) mod tests {
         )
     }
     const FINDMNT: &str = "findmnt --noheadings --output SOURCE /run/archiso/bootmnt";
+    const LIVE: &str = "findmnt --noheadings --output SOURCE /run/archiso/airootfs";
 
     fn booted_from(source: &str, tree: &str) -> Probe {
         let inverse = format!("lsblk --json --inverse --output NAME,PATH,TYPE {source}");
@@ -368,14 +352,14 @@ pub(crate) mod tests {
             ("/dev/sdb1", include_str!("../tests/data/boot_direct.json")),
         ] {
             let probe = booted_from(source, tree);
-            assert_eq!(probe.hidden_boot_disk.as_deref(), Some("/dev/sdb"));
+            assert_eq!(probe.boot.paths, ["/dev/sdb"]);
             assert_eq!(paths(&probe), ["/dev/nvme0n1", "/dev/sda"]);
         }
     }
     #[test]
     fn skips_loop_zram_optical_and_card_readers_without_media() {
         let probe = probe(&this_pc().on(FINDMNT, 1, "", "")).unwrap();
-        assert_eq!(probe.hidden_boot_disk, None);
+        assert_eq!(probe.boot, BootDisks::default());
         assert_eq!(paths(&probe), ["/dev/nvme0n1", "/dev/sda", "/dev/sdb"]);
         let stick = &probe.disks[2];
         assert!(stick.removable);
@@ -442,6 +426,7 @@ pub(crate) mod tests {
         let runner = FakeRunner::default()
             .on(&lsblk().to_string(), 0, tree, "")
             .on(FINDMNT, 1, "", "")
+            .on(LIVE, 1, "", "")
             .on("sfdisk --json /dev/sda", 1, "", NO_TABLE)
             .on("sfdisk --json /dev/sdb", 0, &table, "")
             .on("smartctl --json --health /dev/sda", 0, GOOD, "")

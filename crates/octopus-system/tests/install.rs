@@ -7,6 +7,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use octopus_core::component::Catalog;
 use octopus_core::disk::{FsKind, LockReason};
@@ -30,6 +31,7 @@ use octopus_system::steps::{Context, Event, STEPS, Step, StepError, unmount};
 // not /mnt: in WSL that would hide the DNS settings, which are in /mnt/wsl
 const TARGET: &str = "/run/new-system";
 const STATE: &str = "/run/octopus";
+static NEVER: AtomicBool = AtomicBool::new(false);
 const PASSWORD: &str = "Ñu:1'2 x";
 const KEPT: [&str; 4] = ["/dev/vda1", "/dev/vda2", "/dev/vda3", "/dev/vda4"];
 
@@ -141,6 +143,8 @@ impl Lab {
             sources: &self.sources,
             target: Path::new(TARGET),
             state: Path::new(STATE),
+            retry_wait: Duration::from_secs(1),
+            stop: &NEVER,
         }
     }
     fn resolve(&self, packages: &[String]) -> Result<Resolved, PreflightError> {
@@ -232,7 +236,7 @@ fn contains_password(folder: &str) -> Vec<String> {
 fn show(event: Event) {
     match event {
         Event::Started(step) => println!("== {step:?} {}", sh("date", &["+%T"]).trim()),
-        Event::Finished(_) | Event::Line(_) | Event::Disk(_) => {}
+        Event::Finished(_) | Event::Line(_) | Event::Disk(_) | Event::Again => {}
     }
 }
 

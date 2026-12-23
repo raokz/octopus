@@ -3,7 +3,7 @@
 #
 #   vm/install-all.sh [folder to keep]
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/octopus-vm
 mkdir -p "$cache"
 if [ $# -gt 0 ]; then

@@ -1,5 +1,8 @@
 name: test
-on: push
+on:
+  push:
+    branches: ['**'] # a tag runs them from release.yml
+  workflow_call:
 permissions:
   contents: read
 jobs:
@@ -7,8 +10,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo fmt --check
       - run: cargo test --workspace
+      - run: shellcheck install.sh release/*.sh vm/*.sh
+      - run: python3 release/test_install.py

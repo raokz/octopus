@@ -10,6 +10,7 @@ use octopus_core::plan::Owner;
 use octopus_core::size::GIB;
 use octopus_system::apply::{ApplyError, Backup, Progress};
 use octopus_system::journal::{Outcome, Unfinished};
+use octopus_system::live::BootDisks;
 use octopus_system::peek::{HomeFolder, PeekError, PeekResult};
 use octopus_system::preflight::PreflightError;
 use octopus_system::probe::{Probe, Unreadable};
@@ -23,7 +24,7 @@ use ratatui::style::Color;
 fn app() -> App {
     probed(Probe {
         disks: vec![windows_nvme(), home_hdd()],
-        hidden_boot_disk: None,
+        boot: BootDisks::default(),
         unreadable: vec![],
     })
 }
@@ -304,6 +305,47 @@ fn nothing_is_applied_when_only_trying() {
     assert!(render(&a, 80, 24).contains("no escribe"));
 }
 #[test]
+fn a_real_computer_never_gets_to_install() {
+    let mut a = at_summary(ready());
+    a.set_mode(Mode::choose(false, false, true, &["/dev/sda"]));
+    assert_eq!(keys(&mut a, "INSTALAR<Enter>"), Some(Effect::Check));
+    assert_eq!(a.update(Msg::Checked(Ok(packages()))), None);
+    assert_eq!(a.screen(), Screen::Summary);
+    let text = render(&a, 80, 24);
+    assert!(
+        text.contains("instala solo en máquinas virtuales, en discos VirtIO"),
+        "{text}"
+    );
+}
+#[test]
+fn the_mode_depends_on_the_computer() {
+    let (own, vm) = (["/dev/nvme0n1", "/dev/sda"], ["/dev/sda", "/dev/vda"]);
+    assert_eq!(Mode::choose(false, false, true, &vm), Mode::Real);
+    assert_eq!(Mode::choose(false, false, false, &own), Mode::Preview);
+    assert_eq!(Mode::choose(false, false, false, &vm), Mode::Preview);
+    assert_eq!(Mode::choose(false, true, true, &vm), Mode::DryRun);
+    assert_eq!(Mode::choose(false, true, false, &own), Mode::DryRun);
+    assert_eq!(Mode::choose(true, false, false, &own), Mode::Demo);
+    // VirtualBox and others: a virtual machine with none it can write to
+    assert_eq!(Mode::choose(false, false, true, &own), Mode::Preview);
+}
+#[test]
+fn the_first_screen_says_that_it_is_a_preview() {
+    let mut a = first(Setup::example());
+    let flat = |a: &App| {
+        let text = render(a, 80, 24).replace('│', " ");
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let say = "Por ahora Octopus instala solo en máquinas virtuales, en discos VirtIO (/dev/vda). Acá podés ver tus discos y comprobar todo.";
+    assert!(!flat(&a).contains(say));
+    a.set_mode(Mode::Preview);
+    assert!(flat(&a).contains(say), "{}", flat(&a));
+    assert!(flat(&a).contains("prueba, no escribe nada"));
+    // also with the list of time zones open
+    keys(&mut a, "<Down><Down>");
+    assert!(flat(&a).contains(say), "{}", flat(&a));
+}
+#[test]
 fn deleted_partitions_are_named_in_the_summary() {
     let mut draft = ready();
     draft.disks[0].disk.table.partitions[3].label = Some("Recovery".into());
@@ -562,7 +604,7 @@ fn rereading_warns_that_edits_are_lost() {
     assert_eq!(keys(&mut a, "<Enter>"), Some(Effect::Rescan));
     a.update(Msg::Rescanned(Ok(Probe {
         disks: vec![home_hdd()],
-        hidden_boot_disk: None,
+        boot: BootDisks::default(),
         unreadable: vec![],
     })));
     assert_eq!(a.draft(), &Draft::from_disks(vec![home_hdd()]));
@@ -604,7 +646,7 @@ fn disks_show_their_warnings() {
     disks[1].removable = true;
     let a = probed(Probe {
         disks,
-        hidden_boot_disk: None,
+        boot: BootDisks::default(),
         unreadable: vec![],
     });
     let text = render(&a, 80, 24);
@@ -620,7 +662,7 @@ fn help_and_no_disks() {
     insta::assert_snapshot!(render(&a, 80, 24));
     let mut none = probed(Probe {
         disks: vec![],
-        hidden_boot_disk: None,
+        boot: BootDisks::default(),
         unreadable: vec![],
     });
     assert!(render(&none, 80, 24).contains("No hay discos"));
@@ -688,7 +730,7 @@ fn a_whole_disk_filesystem_can_be_looked_at() {
 fn unreadable_disks_are_listed_with_their_reason() {
     let a = probed(Probe {
         disks: vec![windows_nvme()],
-        hidden_boot_disk: None,
+        boot: BootDisks::default(),
         unreadable: vec![Unreadable {
             path: "/dev/sdb".into(),
             reason: "Input/output error".into(),
@@ -707,7 +749,7 @@ fn unreadable_disks_are_listed_with_their_reason() {
 fn first(setup: Setup) -> App {
     let probe = Probe {
         disks: vec![windows_nvme(), home_hdd()],
-        hidden_boot_disk: None,
+        boot: BootDisks::default(),
         unreadable: vec![],
     };
     App::new(probe, setup)
@@ -1162,4 +1204,46 @@ fn a_click_chooses_a_line() {
     }));
     keys(&mut a, "2");
     assert!(render(&a, 80, 24).contains("smooty2"));
+}
+
+#[test]
+fn the_disks_screen_says_when_the_stick_is_unknown() {
+    let say = "No sé desde qué pendrive arrancaste: fijate de no elegirlo";
+    let mut probe = Probe {
+        disks: vec![windows_nvme(), home_hdd()],
+        boot: BootDisks::default(),
+        unreadable: vec![],
+    };
+    // the column of the disks
+    let flat = |a: &App| {
+        let mut text = String::new();
+        for line in render(a, 80, 24).lines() {
+            text.extend(line.chars().take(27).filter(|c| *c != '│'));
+            text.push(' ');
+        }
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    assert!(!flat(&probed(probe.clone())).contains(say));
+    probe.boot.unknown = true;
+    let mut a = probed(probe.clone());
+    assert!(flat(&a).contains(say), "{}", flat(&a));
+    probe.boot.unknown = false; // it can be found later
+    a.update(Msg::Rescanned(Ok(probe)));
+    assert!(!flat(&a).contains(say));
+}
+
+#[test]
+fn each_error_of_pacman_has_its_line() {
+    let mut a = installing(ready());
+    let error = StepError::Run(RunError::Failed {
+        cmd: "pacstrap -K /mnt".into(),
+        status: 1,
+        stderr: "error: one\nx downloading...\nerror: two".into(),
+    });
+    let step = Step::Base;
+    a.update(Msg::Ended(Outcome::Stopped { step, error }));
+    let text = render(&a, 80, 24);
+    let line = |word: &str| text.lines().position(|l| l.contains(word)).unwrap();
+    assert_eq!(line("• two"), line("• one") + 1, "{text}");
+    assert!(!text.contains("downloading"));
 }

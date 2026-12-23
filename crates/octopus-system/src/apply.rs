@@ -13,6 +13,7 @@ use octopus_core::size::MIB;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::live::is_virtual_machine;
 use crate::probe::probe;
 use crate::runner::{Cmd, CommandRunner, RunError};
 
@@ -243,20 +244,20 @@ pub fn restore(runner: &dyn CommandRunner, backup: &Backup) -> Result<(), RunErr
     }
 }
 
+/// Whether all of it is in disks that this version may write to.
+pub fn on_virtual_disks(ops: &[Operation]) -> bool {
+    ops.iter().all(|op| is_virtual_disk(op_path(op)))
+}
+
 /// Also run by every later step: none of them may touch a real computer yet.
 pub(crate) fn guard(runner: &dyn CommandRunner, ops: &[Operation]) -> Result<(), ApplyError> {
-    if is_virtual_machine(runner) && ops.iter().all(|op| is_virtual_disk(op_path(op))) {
+    if is_virtual_machine(runner) && on_virtual_disks(ops) {
         return Ok(());
     }
     Err(ApplyError::NotVirtual)
 }
 
-fn is_virtual_machine(runner: &dyn CommandRunner) -> bool {
-    let detect = Cmd::new("systemd-detect-virt", &["--vm"]);
-    runner.check(&detect).is_ok()
-}
-
-fn is_virtual_disk(path: &str) -> bool {
+pub fn is_virtual_disk(path: &str) -> bool {
     path.strip_prefix("/dev/vd")
         .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_lowercase()))
 }
@@ -705,6 +706,12 @@ pub(crate) mod tests {
             .on(SETTLE, 0, "", "")
             .on(
                 "findmnt --noheadings --output SOURCE /run/archiso/bootmnt",
+                1,
+                "",
+                "",
+            )
+            .on(
+                "findmnt --noheadings --output SOURCE /run/archiso/airootfs",
                 1,
                 "",
                 "",
@@ -1180,5 +1187,14 @@ pub(crate) mod tests {
             );
             assert!(runner.lines().iter().all(|c| !writes(c)));
         }
+    }
+    #[test]
+    fn says_beforehand_which_disks_it_cannot_write_to() {
+        assert!(on_virtual_disks(&operations(&virtual_ready())));
+        let mut draft = virtual_ready();
+        draft.disks[0].disk.path = "/dev/sda".into();
+        assert!(!on_virtual_disks(&operations(&draft)));
+        draft = Draft::from_disks(before(&draft));
+        assert!(on_virtual_disks(&operations(&draft)));
     }
 }
