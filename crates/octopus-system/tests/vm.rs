@@ -433,6 +433,8 @@ fn restoring_an_mbr_table_leaves_no_gpt() {
             "status=none",
         ],
     );
+    // udev reads the table again after that, and the partition is gone meanwhile
+    sh("udevadm", &["settle"]);
     sh("mkfs.ext4", &["-q", "-F", "/dev/vdc1"]);
     let size: u64 = sh("blockdev", &["--getsize64", disk])
         .trim()
