@@ -11,6 +11,8 @@ crossterm.workspace = true
 octopus-core = { workspace = true, features = ["fixtures"] }
 octopus-system.workspace = true
 ratatui.workspace = true
+signal-hook.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 insta.workspace = true

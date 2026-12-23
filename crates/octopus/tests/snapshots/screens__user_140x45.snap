@@ -1,0 +1,49 @@
+---
+source: crates/octopus/tests/screens.rs
+expression: "render(a, 140, 45)"
+---
+ Octopus · 5/7 Usuario
+┌ Usuario ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                          │
+│  Nombre de usuario       ana                                                                                                             │
+│  Contraseña              •••••••                                                                                                         │
+│► Repetir la contraseña   •••••█                                                                                                          │
+│                                                                                                                                          │
+│  Nombre del equipo       smooty                                                                                                          │
+│                                                                                                                                          │
+│  Entrar sin contraseña   [ ] no                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ Administra con sudo y su contraseña. root recibe la misma, por si hay que arreglar algo al arrancar.
+
+
+
+ ↑↓ campo  F2 ver contraseña  Espacio marcar  Enter seguir  Esc volver

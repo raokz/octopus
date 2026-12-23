@@ -1,0 +1,19 @@
+---
+source: crates/octopus-core/src/component.rs
+expression: "all.join(\"\\n\")"
+---
+base (Always): base linux-firmware amd-ucode networkmanager sudo dosfstools nano
+repositories (Always): cachyos-keyring cachyos-mirrorlist
+kernel (Always): linux-cachyos linux-cachyos-lts
+boot (Always): limine efibootmgr
+video (Always): mesa vulkan-radeon
+audio (Always): pipewire pipewire-pulse wireplumber
+desktop (Always): polkit-gnome greetd greetd-tuigreet noto-fonts noto-fonts-emoji ttf-jetbrains-mono-nerd kitty fuzzel
+btrfs (Btrfs): btrfs-progs
+ext4 (Ext4): e2fsprogs
+xfs (Xfs): xfsprogs
+exfat (Exfat): exfatprogs
+ntfs (Ntfs): ntfs-3g
+mango: mangowm xorg-xwayland xdg-desktop-portal-wlr xdg-desktop-portal-gtk
+smooty: 
+services: NetworkManager systemd-timesyncd fstrim.timer greetd

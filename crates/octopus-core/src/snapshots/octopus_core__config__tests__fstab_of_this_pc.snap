@@ -1,0 +1,13 @@
+---
+source: crates/octopus-core/src/config.rs
+expression: "fstab(&mounts, &uuids).unwrap()"
+---
+# <device> <folder> <type> <options> <dump> <check>
+UUID=of-nvme0n1p6 / btrfs noatime,compress=zstd,subvol=/@ 0 0
+UUID=of-nvme0n1p5 /boot vfat umask=0077 0 2
+UUID=of-sda1 /home ext4 noatime,x-systemd.device-timeout=10s 0 2
+UUID=of-nvme0n1p6 /root btrfs noatime,compress=zstd,subvol=/@root 0 0
+UUID=of-nvme0n1p6 /srv btrfs noatime,compress=zstd,subvol=/@srv 0 0
+UUID=of-nvme0n1p6 /var/cache btrfs noatime,compress=zstd,subvol=/@cache 0 0
+UUID=of-nvme0n1p6 /var/log btrfs noatime,compress=zstd,subvol=/@log 0 0
+UUID=of-nvme0n1p6 /var/tmp btrfs noatime,compress=zstd,subvol=/@tmp 0 0

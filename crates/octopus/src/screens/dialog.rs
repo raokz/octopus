@@ -1,6 +1,7 @@
 //! The windows that open over a screen.
 
 use octopus_core::size::format_size;
+use octopus_system::journal::Unfinished;
 use octopus_system::peek::PeekResult;
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -9,12 +10,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph, Wrap};
 
 use super::{block, keys};
-use crate::app::{App, Dialog, PHRASE, Question};
+use crate::app::{App, Dialog, PHRASE, Question, Screen};
 use crate::form::{FieldKind, Form};
 use crate::text;
 
 const WIDTH: u16 = 68;
-const HELP: [(&str, &str); 12] = [
+const HELP: [(&str, &str); 13] = [
     ("Flechas, hjkl", "moverse; → desde la tabla, seguir"),
     ("Tab", "pasar de los discos a las particiones"),
     ("Enter", "crear en lo libre, editar lo que existe"),
@@ -22,11 +23,25 @@ const HELP: [(&str, &str); 12] = [
     ("e", "editar formato, montaje y etiqueta"),
     ("d", "borrar la partición elegida"),
     ("v", "mirar adentro sin escribir nada"),
+    ("m", "desmontar lo que abrió el explorador de archivos"),
     ("t", "vaciar el disco y empezar una tabla nueva"),
     ("L", "quitar el candado de una partición de Windows"),
     ("u, r", "deshacer, rehacer"),
     ("F5", "volver a leer los discos"),
-    ("Esc", "cerrar, volver o salir"),
+    ("Esc, q", "cerrar o volver; salir"),
+];
+
+const GENERAL_HELP: [(&str, &str); 7] = [
+    ("↑↓, Tab", "pasar de una línea a otra"),
+    ("←→", "cambiar lo elegido"),
+    ("Espacio", "elegir o marcar"),
+    ("F2", "mostrar u ocultar la contraseña"),
+    ("Enter", "seguir a la pantalla siguiente"),
+    ("Esc", "volver a la anterior sin perder nada"),
+    (
+        "Ctrl+C",
+        "salir; hasta confirmar el resumen no se escribe nada",
+    ),
 ];
 
 pub fn draw(frame: &mut Frame, app: &App, dialog: &Dialog) {
@@ -75,8 +90,41 @@ pub fn draw(frame: &mut Frame, app: &App, dialog: &Dialog) {
             contents(app, found, frame.area().height),
             &[("Esc", "cerrar")],
         ),
+        Dialog::Subvolume {
+            options, chosen, ..
+        } => {
+            let mut lines = vec![
+                Line::raw("¿Qué parte de este BTRFS se monta?"),
+                Line::default(),
+            ];
+            let room = usize::from(frame.area().height).saturating_sub(9).max(1);
+            let skip = (chosen + 1).saturating_sub(room);
+            let shown = options.iter().enumerate().skip(skip).take(room);
+            lines.extend(shown.map(|(index, name)| {
+                let name = if name.is_empty() { "(raíz)" } else { name };
+                let name = text::fit(name, usize::from(WIDTH) - 8);
+                match index == *chosen {
+                    true => Line::styled(format!("► {}", name.trim_end()), app.theme.accent),
+                    false => Line::raw(format!("  {}", name.trim_end())),
+                }
+            }));
+            (
+                "Subvolumen".into(),
+                lines,
+                &[("↑↓", "moverse"), ("Enter", "elegir"), ("Esc", "la raíz")],
+            )
+        }
+        Dialog::Unfinished(before) => (
+            "Hay una instalación sin terminar".into(),
+            unfinished_lines(before),
+            &[("Enter", "entendido")],
+        ),
         Dialog::Help => {
-            let lines = HELP.iter().map(|(key, action)| {
+            let help: &[(&str, &str)] = match app.screen() {
+                Screen::Disks => &HELP,
+                _ => &GENERAL_HELP,
+            };
+            let lines = help.iter().map(|(key, action)| {
                 Line::from(vec![
                     Span::styled(text::fit(key, 15), app.theme.accent),
                     Span::raw(*action),
@@ -130,8 +178,44 @@ fn question_text(app: &App, question: Question) -> (&'static str, String) {
             "Se pierden los cambios que hiciste en esta pantalla. ¿Leer los discos de nuevo?"
                 .into(),
         ),
+        Question::Release { .. } => {
+            let place = app.chosen_use().map_or("", |(_, place)| place);
+            (
+                "Desmontar",
+                format!(
+                    "Está montada en {place}. Después de desmontarla se leen los discos de nuevo y \
+                     se pierden los cambios de esta pantalla. ¿Desmontar?"
+                ),
+            )
+        }
+        Question::UseHome { .. } => (
+            "Esa carpeta ya existe",
+            format!(
+                "En /home ya está la carpeta de “{}”. Si la usás, el usuario nuevo queda como su \
+                 dueño y no se pisa ningún archivo. Si no, elegí otro nombre. ¿Usarla?",
+                app.wizard.user_name
+            ),
+        ),
         Question::Quit => ("Salir", "No se escribió nada en los discos. ¿Salir?".into()),
     }
+}
+
+fn unfinished_lines<'a>(before: &Unfinished) -> Vec<Line<'a>> {
+    let step = text::step(before.step);
+    let mut lines = vec![Line::raw(format!("Se cortó en el paso “{step}”."))];
+    if !before.touched.is_empty() {
+        let disks = before.touched.join(", ");
+        lines.push(Line::raw(format!("Discos con la tabla cambiada: {disks}.")));
+    }
+    if !before.backups.is_empty() {
+        lines.push(Line::raw("Copias de las tablas anteriores:"));
+        let files = before.backups.iter();
+        lines.extend(files.map(|b| Line::raw(format!("  {}  {}", b.path, b.dump.display()))));
+    }
+    lines.push(Line::default());
+    let next = "Se puede empezar de nuevo desde acá. El registro está en /run/octopus/install.log.";
+    lines.push(Line::raw(next));
+    lines
 }
 
 fn form_lines<'a>(app: &App, form: &Form) -> Vec<Line<'a>> {

@@ -1,0 +1,28 @@
+---
+source: crates/octopus/tests/screens.rs
+expression: "render(&a, 80, 24)"
+---
+ Octopus · 7/7 Instalación
+┌ Pasos ──────────────────┐┌ No apagues la computadora ────────────────────────┐
+│ [x] Particiones         ││ installing package-40...                          │
+│ [x] Formato y montaje   ││ installing package-41...                          │
+│  ►  Sistema base        ││ installing package-42...                          │
+│ [ ] Configuración       ││ installing package-43...                          │
+│ [ ] Usuario             ││ installing package-44...                          │
+│ [ ] Arranque            ││ installing package-45...                          │
+│ [ ] Compositor          ││ installing package-46...                          │
+│ [ ] Shell               ││ installing package-47...                          │
+│ [ ] Comprobación        ││ installing package-48...                          │
+│                         ││ installing package-49...                          │
+│                         ││ installing package-50...                          │
+│                         ││ installing package-51...                          │
+│                         ││ installing package-52...                          │
+│                         ││ installing package-53...                          │
+│                         ││ installing package-54...                          │
+│                         ││ installing package-55...                          │
+│                         ││ installing package-56...                          │
+│                         ││ installing package-57...                          │
+│                         ││ installing package-58...                          │
+│                         ││ installing package-59...                          │
+└─────────────────────────┘└───────────────────────────────────────────────────┘
+  Se puede dejar sola: avisa cuando termina.

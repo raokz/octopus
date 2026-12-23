@@ -1,42 +1,70 @@
 //! What the screens show and how they answer. It neither reads disks nor
 //! draws: what takes time leaves as an `Effect` and comes back as a `Msg`.
 
-use std::path::PathBuf;
-
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use octopus_core::confirm::confirmation_phrase;
 use octopus_core::draft::{
     Action, DiskDraft, Draft, EditError, FreeSpace, PartDraft, UNLOCK_PHRASE,
 };
 use octopus_core::history::History;
+use octopus_core::plan::Owner;
 use octopus_core::rules::can_continue;
-use octopus_system::apply::{Applied, ApplyError, Progress};
-use octopus_system::peek::{PeekError, PeekResult};
-use octopus_system::probe::Probe;
+use octopus_system::apply::Backup;
+use octopus_system::journal::{Outcome, Unfinished};
+use octopus_system::peek::{HomeFolder, PeekError, PeekResult};
+use octopus_system::preflight::{PreflightError, Resolved};
+use octopus_system::probe::{Probe, Unreadable};
 use octopus_system::runner::RunError;
+use octopus_system::steps::{Event, Step};
 
 use crate::form::Form;
-use crate::screens::{disks, summary};
+use crate::installing::{Installation, installing_key};
+use crate::screens::{disks, install, locale, network, software, summary, user};
 use crate::text;
 use crate::theme::Theme;
+use crate::wizard::{Homes, Network, Setup, Wizard};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Screen {
+    Locale,
+    Network,
     Disks,
+    Software,
+    User,
     Summary,
-    Applying,
-    Done,
-    Failed,
+    Installing,
+    Finished,
 }
 
 /// Something the caller has to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
-    Peek { disk: usize, number: u32 },
+    /// Number 0 is the whole disk, here and in `Release`.
+    Peek {
+        disk: usize,
+        number: u32,
+    },
+    /// Unmount it.
+    Release {
+        disk: usize,
+        number: u32,
+    },
     Rescan,
-    Apply,
+    CheckNetwork,
+    OpenNmtui,
+    ReadHomes,
+    ListSubvolumes {
+        disk: usize,
+        number: u32,
+    },
+    /// Everything that can fail without having touched a disk.
+    Check,
+    Install {
+        from: Step,
+    },
     Restore,
     OpenShell,
+    Reboot,
     Quit,
 }
 
@@ -46,11 +74,18 @@ pub enum Msg {
     Mouse(MouseEvent),
     Resize(u16, u16),
     Peeked(Result<PeekResult, PeekError>),
+    Released(Result<(), RunError>),
     Rescanned(Result<Probe, RunError>),
-    Progress(Progress),
-    Applied(Result<Applied, ApplyError>),
+    Online(bool),
+    Homes(Result<Vec<HomeFolder>, PeekError>),
+    Subvolumes(Result<Vec<String>, PeekError>),
+    Checked(Result<Resolved, PreflightError>),
+    Installing(Event),
+    Ended(Outcome),
     /// How it went on every disk that could go back.
     Restored(Vec<(String, Result<(), RunError>)>),
+    /// The answer to what was asked at that moment; late ones do not count.
+    Answer(u32, Box<Msg>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +98,13 @@ pub enum Focus {
 pub enum Question {
     NewTable,
     Reread,
+    Release {
+        number: u32,
+    },
+    /// The folder of the chosen name already exists.
+    UseHome {
+        owner: Owner,
+    },
     Quit,
 }
 
@@ -78,7 +120,24 @@ pub enum Dialog {
     /// Something is running; nothing can be done until it ends.
     Busy(&'static str),
     Contents(PeekResult),
+    Subvolume {
+        number: u32,
+        /// The first one is the root of the filesystem.
+        options: Vec<String>,
+        chosen: usize,
+    },
+    Unfinished(Unfinished),
     Help,
+}
+
+/// How far it can go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Real,
+    /// Real disks, but it stops after the checks.
+    DryRun,
+    /// Nothing is real.
+    Demo,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,14 +158,6 @@ impl Restore {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct Failure {
-    pub error: ApplyError,
-    pub restore: Restore,
-    /// Changed disks that had no table to save.
-    pub lost: Vec<String>,
-}
-
 /// A line of the partition table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Row {
@@ -117,7 +168,9 @@ pub enum Row {
 
 pub struct App {
     history: History,
-    screen: Screen,
+    pub(crate) screen: Screen,
+    pub(crate) setup: Setup,
+    pub(crate) wizard: Wizard,
     pub(crate) focus: Focus,
     pub(crate) dialog: Option<Dialog>,
     pub(crate) disk: usize,
@@ -125,23 +178,35 @@ pub struct App {
     pub(crate) message: Option<String>,
     pub(crate) phrase: String,
     pub(crate) scroll: usize,
-    pub(crate) log: Vec<String>,
-    pub(crate) failure: Option<Failure>,
+    /// What the last check said; None while it runs.
+    pub(crate) checked: Option<Result<Resolved, PreflightError>>,
+    /// The phrase was accepted: only the check is missing.
+    confirmed: bool,
+    pub(crate) installation: Option<Installation>,
     pub(crate) theme: Theme,
-    size: (u16, u16),
-    backups: Vec<(String, PathBuf)>,
-    only_trying: bool,
+    pub(crate) size: (u16, u16),
+    unreadable: Vec<Unreadable>,
+    pub(crate) mode: Mode,
+    ticket: u32,
 }
 
 impl App {
-    pub fn new(probe: Probe) -> Self {
-        Self::for_draft(Draft::from_disks(probe.disks))
+    pub fn new(probe: Probe, setup: Setup) -> Self {
+        Self {
+            unreadable: probe.unreadable,
+            screen: Screen::Locale,
+            setup,
+            ..Self::for_draft(Draft::from_disks(probe.disks))
+        }
     }
 
+    /// An example that is already choosing disks.
     pub fn for_draft(draft: Draft) -> Self {
         Self {
             history: History::new(draft),
             screen: Screen::Disks,
+            setup: Setup::example(),
+            wizard: Wizard::default(),
             focus: Focus::Disks,
             dialog: None,
             disk: 0,
@@ -149,22 +214,37 @@ impl App {
             message: None,
             phrase: String::new(),
             scroll: 0,
-            log: Vec::new(),
-            failure: None,
+            checked: None,
+            confirmed: false,
+            installation: None,
             theme: Theme::basic(),
             size: (80, 24),
-            backups: Vec::new(),
-            only_trying: false,
+            unreadable: Vec::new(),
+            mode: Mode::Real,
+            ticket: 0,
         }
     }
 
-    /// Stops at the summary, whatever is typed there.
-    pub fn never_apply(&mut self) {
-        self.only_trying = true;
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
     }
 
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
+    }
+
+    /// Told before anything else.
+    pub fn tell_unfinished(&mut self, unfinished: Unfinished) {
+        self.dialog = Some(Dialog::Unfinished(unfinished));
+    }
+
+    /// After `Effect::OpenNmtui`.
+    pub fn back_from_nmtui(&mut self) -> Option<Effect> {
+        self.go_to(Screen::Network)
+    }
+
+    pub fn has_started(&self) -> bool {
+        self.installation.is_some()
     }
 
     pub fn draft(&self) -> &Draft {
@@ -175,24 +255,26 @@ impl App {
         self.screen
     }
 
-    /// The tables saved before writing, by disk.
-    pub fn backups(&self) -> &[(String, PathBuf)] {
-        &self.backups
+    /// Goes back with the answer, in `Msg::Answer`.
+    pub fn ticket(&self) -> u32 {
+        self.ticket
     }
 
     /// The saved tables of the disks that were changed.
-    pub fn to_restore(&self) -> Vec<(String, PathBuf)> {
-        let touched = self.failure.as_ref().map(|f| f.error.touched());
-        let touched = touched.unwrap_or_default();
-        let backups = self.backups.iter();
-        backups
-            .filter(|(path, _)| touched.contains(path))
-            .cloned()
-            .collect()
+    pub fn to_restore(&self) -> Vec<Backup> {
+        let installation = self.installation.as_ref();
+        installation
+            .map(Installation::to_restore)
+            .unwrap_or_default()
     }
 
-    pub(crate) fn only_trying(&self) -> bool {
-        self.only_trying
+    /// There is no way to install here.
+    pub(crate) fn unsupported(&self) -> bool {
+        !self.setup.machine.uefi || !self.setup.machine.x86_64
+    }
+
+    pub(crate) fn unreadable(&self) -> &[Unreadable] {
+        &self.unreadable
     }
 
     pub(crate) fn current_disk(&self) -> Option<&DiskDraft> {
@@ -212,7 +294,15 @@ impl App {
 
     pub fn update(&mut self, msg: Msg) -> Option<Effect> {
         match msg {
-            Msg::Key(key) => return self.key(key),
+            Msg::Answer(ticket, _) if ticket != self.ticket => {}
+            Msg::Answer(_, msg) => return self.update(*msg),
+            Msg::Key(key) => {
+                let effect = self.key(key);
+                if effect == Some(Effect::Quit) {
+                    self.wizard.wipe();
+                }
+                return effect;
+            }
             Msg::Mouse(mouse) => self.mouse(mouse),
             Msg::Resize(width, height) => self.size = (width, height),
             Msg::Peeked(Ok(found)) => self.dialog = Some(Dialog::Contents(found)),
@@ -220,7 +310,13 @@ impl App {
                 self.dialog = None;
                 self.message = Some(text::peek_error(&error));
             }
+            Msg::Released(Ok(())) => return Some(self.reread()),
+            Msg::Released(Err(error)) => {
+                self.dialog = None;
+                self.message = Some(format!("No se pudo desmontar: {}", error.reason()));
+            }
             Msg::Rescanned(Ok(probe)) => {
+                self.unreadable = probe.unreadable;
                 self.history = History::new(Draft::from_disks(probe.disks));
                 self.dialog = None;
                 self.focus = Focus::Disks;
@@ -232,36 +328,41 @@ impl App {
                 self.dialog = None;
                 self.message = Some(format!("No se pudieron leer los discos: {error}"));
             }
-            Msg::Progress(progress) => {
-                self.log.push(text::progress(&progress));
-                if let Progress::BackedUp { path, file } = progress {
-                    self.backups.push((path, file));
+            Msg::Online(yes) => {
+                self.wizard.network = if yes {
+                    Network::Online
+                } else {
+                    Network::Offline
+                };
+            }
+            Msg::Homes(found) => {
+                self.wizard.homes = match found {
+                    Ok(homes) => Homes::Known(homes),
+                    Err(error) => Homes::Failed(text::peek_error(&error)),
+                };
+            }
+            Msg::Subvolumes(found) => self.offer_subvolumes(found),
+            Msg::Checked(result) => return self.checked(result),
+            Msg::Installing(event) => {
+                if let Some(installation) = &mut self.installation {
+                    installation.note(event);
                 }
             }
-            Msg::Applied(Ok(applied)) => {
-                self.backups = applied.backups;
-                self.screen = Screen::Done;
-            }
-            Msg::Applied(Err(error)) => {
-                let mut lost = error.touched();
-                lost.retain(|disk| self.backups.iter().all(|(path, _)| path != disk));
-                self.failure = Some(Failure {
-                    error,
-                    restore: Restore::NotPossible,
-                    lost,
-                });
-                if !self.to_restore().is_empty()
-                    && let Some(failure) = &mut self.failure
-                {
-                    failure.restore = Restore::Offered;
+            Msg::Ended(outcome) => {
+                let good = !matches!(
+                    outcome,
+                    Outcome::Stopped { .. } | Outcome::Interrupted { .. }
+                );
+                if let Some(installation) = &mut self.installation {
+                    installation.end(outcome);
                 }
-                self.screen = Screen::Failed;
+                if good {
+                    self.screen = Screen::Finished;
+                }
             }
             Msg::Restored(disks) => {
-                if let Some(failure) = &mut self.failure {
-                    let disks = disks.into_iter();
-                    let disks = disks.map(|(path, r)| (path, r.map_err(|e| e.to_string())));
-                    failure.restore = Restore::Finished(disks.collect());
+                if let Some(installation) = &mut self.installation {
+                    installation.restored(disks);
                 }
             }
         }
@@ -270,13 +371,11 @@ impl App {
 
     /// Nothing may interrupt a write, nor leave a partition mounted.
     fn is_busy(&self) -> bool {
-        let restoring = self
-            .failure
-            .as_ref()
-            .is_some_and(|f| f.restore == Restore::Running);
-        self.screen == Screen::Applying
-            || matches!(self.dialog, Some(Dialog::Busy(_)))
-            || self.screen == Screen::Failed && restoring
+        matches!(self.dialog, Some(Dialog::Busy(_)))
+            || self
+                .installation
+                .as_ref()
+                .is_some_and(Installation::is_running)
     }
 
     fn key(&mut self, key: KeyEvent) -> Option<Effect> {
@@ -289,19 +388,95 @@ impl App {
         if key.modifiers.contains(KeyModifiers::ALT) {
             return None;
         }
+        if self.unsupported() {
+            let leave = matches!(key.code, KeyCode::Enter | KeyCode::Esc | KeyCode::Char('q'));
+            return leave.then_some(Effect::Quit);
+        }
         self.message = None;
         if let Some(dialog) = self.dialog.take() {
             return self.dialog_key(dialog, key.code);
         }
         match self.screen {
+            Screen::Locale => self.locale_key(key.code),
+            Screen::Network => self.network_key(key.code),
             Screen::Disks => self.disks_key(key.code),
+            Screen::Software => self.software_key(key.code),
+            Screen::User => self.user_key(key.code),
             Screen::Summary => self.summary_key(key.code),
-            Screen::Applying => None,
-            Screen::Done => {
-                let leave = matches!(key.code, KeyCode::Enter | KeyCode::Esc | KeyCode::Char('q'));
-                leave.then_some(Effect::Quit)
+            Screen::Installing => installing_key(self, key.code),
+            Screen::Finished => match key.code {
+                KeyCode::Enter => Some(Effect::Reboot),
+                KeyCode::Char('q') | KeyCode::Esc => Some(Effect::Quit),
+                KeyCode::Down => {
+                    self.scroll_by(1);
+                    None
+                }
+                KeyCode::Up => {
+                    self.scroll_by(-1);
+                    None
+                }
+                _ => None,
+            },
+        }
+    }
+
+    fn checked(&mut self, result: Result<Resolved, PreflightError>) -> Option<Effect> {
+        let good = result.is_ok();
+        self.checked = Some(result);
+        if !std::mem::take(&mut self.confirmed) {
+            return None;
+        }
+        self.dialog = None;
+        if !good {
+            self.phrase.clear();
+            self.scroll = usize::MAX;
+            self.scroll_by(0);
+            self.say("No se tocó ningún disco. Con F5 se prueba de nuevo.");
+            return None;
+        }
+        if self.mode == Mode::DryRun {
+            self.say("Es una prueba: no escribe en ningún disco. Hasta acá llega.");
+            return None;
+        }
+        let from = Step::Partitions;
+        self.installation = Some(Installation::new(self.plan()?));
+        self.screen = Screen::Installing;
+        self.scroll = 0;
+        self.phrase.clear();
+        Some(Effect::Install { from })
+    }
+
+    /// Asks again for what is needed before writing.
+    pub(crate) fn check(&mut self) -> Effect {
+        self.ticket += 1;
+        self.checked = None;
+        Effect::Check
+    }
+
+    pub(crate) fn next_ticket(&mut self) {
+        self.ticket += 1;
+    }
+
+    fn offer_subvolumes(&mut self, found: Result<Vec<String>, PeekError>) {
+        self.dialog = None;
+        let Some(number) = self.selected_part().map(|p| p.part.number) else {
+            return;
+        };
+        match found {
+            Err(error) => self.message = Some(text::peek_error(&error)),
+            Ok(found) if found.is_empty() => {}
+            Ok(found) => {
+                let now = self.selected_part().and_then(|p| p.subvol.clone());
+                let mut options = vec![String::new()];
+                options.extend(found);
+                let now = now.unwrap_or_default();
+                let chosen = options.iter().position(|o| *o == now).unwrap_or(0);
+                self.dialog = Some(Dialog::Subvolume {
+                    number,
+                    options,
+                    chosen,
+                });
             }
-            Screen::Failed => self.failed_key(key.code),
         }
     }
 
@@ -320,9 +495,7 @@ impl App {
             KeyCode::Right | KeyCode::Char('l') if !in_table => self.focus = Focus::Table,
             KeyCode::Right | KeyCode::Char('l') => {
                 if can_continue(self.draft()) {
-                    self.screen = Screen::Summary;
-                    self.phrase.clear();
-                    self.scroll = 0;
+                    return self.go_to(Screen::Software);
                 }
             }
             KeyCode::Enter if !in_table => self.focus = Focus::Table,
@@ -340,8 +513,14 @@ impl App {
                     let disk = self.disk;
                     return Some(Effect::Peek { disk, number });
                 }
+                None if self.whole_content() => {
+                    self.dialog = Some(Dialog::Busy("Mirando adentro, sin escribir…"));
+                    let disk = self.disk;
+                    return Some(Effect::Peek { disk, number: 0 });
+                }
                 None => self.say("Elegí una partición para mirar."),
             },
+            KeyCode::Char('m') => self.ask_release(),
             KeyCode::Char('t') => self.ask_new_table(),
             KeyCode::Char('L') => self.open_unlock(),
             KeyCode::Char('u') => {
@@ -359,7 +538,8 @@ impl App {
             KeyCode::F(5) if self.has_edits() => self.dialog = Some(Dialog::Ask(Question::Reread)),
             KeyCode::F(5) => return Some(self.reread()),
             KeyCode::F(1) => self.dialog = Some(Dialog::Help),
-            KeyCode::Esc | KeyCode::Char('q') => self.dialog = Some(Dialog::Ask(Question::Quit)),
+            KeyCode::Esc => return self.go_to(Screen::Network),
+            KeyCode::Char('q') => self.dialog = Some(Dialog::Ask(Question::Quit)),
             _ => {}
         }
         None
@@ -367,7 +547,8 @@ impl App {
 
     fn summary_key(&mut self, code: KeyCode) -> Option<Effect> {
         match code {
-            KeyCode::Esc => self.screen = Screen::Disks,
+            KeyCode::Esc => return self.go_to(Screen::User),
+            KeyCode::F(5) => return Some(self.check()),
             KeyCode::Down => self.scroll_by(1),
             KeyCode::Up => self.scroll_by(-1),
             KeyCode::PageDown => self.scroll_by(10),
@@ -380,36 +561,17 @@ impl App {
             KeyCode::Enter if self.phrase.trim() != confirmation_phrase(self.draft()) => {
                 self.say("No coincide. Va igual que arriba, con mayúsculas.");
             }
-            KeyCode::Enter if self.only_trying => {
-                self.say("Es una prueba: no escribe en ningún disco. Hasta acá llega.");
-            }
             KeyCode::Enter => {
-                self.screen = Screen::Applying;
-                self.log.clear();
-                self.backups.clear();
-                self.failure = None;
-                return Some(Effect::Apply);
+                self.confirmed = true;
+                self.dialog = Some(Dialog::Busy("Comprobando internet, paquetes y espacio…"));
+                // the one that is running will do
+                if self.checked.is_some() {
+                    return Some(self.check());
+                }
             }
             _ => {}
         }
         None
-    }
-
-    fn failed_key(&mut self, code: KeyCode) -> Option<Effect> {
-        let failure = self.failure.as_mut()?;
-        match code {
-            KeyCode::Char('r') if failure.restore.can_start() => {
-                failure.restore = Restore::Running;
-                Some(Effect::Restore)
-            }
-            KeyCode::Char('s') => Some(Effect::OpenShell),
-            KeyCode::Char('q') => Some(Effect::Quit),
-            KeyCode::Esc if nothing_written(&failure.error) => {
-                self.screen = Screen::Disks;
-                None
-            }
-            _ => None,
-        }
     }
 
     /// `dialog` was taken out: whatever stays open has to be put back.
@@ -425,6 +587,10 @@ impl App {
                 } else if let Err(error) = self.submit(&form) {
                     form.error = Some(error);
                     self.dialog = Some(Dialog::Form(form));
+                } else if let Some(number) = form.number().filter(|n| self.asks_subvolume(*n)) {
+                    self.dialog = Some(Dialog::Busy("Mirando los subvolúmenes, sin escribir…"));
+                    let disk = self.disk;
+                    return Some(Effect::ListSubvolumes { disk, number });
                 }
                 self.clamp();
             }
@@ -463,15 +629,45 @@ impl App {
             Dialog::Ask(question) if code == KeyCode::Enter => match question {
                 Question::NewTable => self.edit(DiskDraft::replace_table),
                 Question::Reread => return Some(self.reread()),
+                Question::Release { number } => {
+                    self.dialog = Some(Dialog::Busy("Desmontando…"));
+                    let disk = self.disk;
+                    return Some(Effect::Release { disk, number });
+                }
+                Question::UseHome { owner } => return self.use_home(owner),
                 Question::Quit => return Some(Effect::Quit),
             },
             Dialog::Ask(_) => self.dialog = Some(dialog),
-            Dialog::Busy(_) | Dialog::Contents(_) | Dialog::Help => {}
+            Dialog::Subvolume {
+                number,
+                options,
+                mut chosen,
+            } => {
+                match code {
+                    KeyCode::Enter => {
+                        let name = options.into_iter().nth(chosen);
+                        let name = name.filter(|name| !name.is_empty());
+                        self.edit(|disk| disk.set_subvol(number, name));
+                        return None;
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => chosen = chosen.saturating_sub(1),
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        chosen = (chosen + 1).min(options.len() - 1);
+                    }
+                    _ => {}
+                }
+                self.dialog = Some(Dialog::Subvolume {
+                    number,
+                    options,
+                    chosen,
+                });
+            }
+            Dialog::Busy(_) | Dialog::Contents(_) | Dialog::Unfinished(_) | Dialog::Help => {}
         }
         None
     }
 
-    fn say(&mut self, message: &str) {
+    pub(crate) fn say(&mut self, message: &str) {
         self.message = Some(message.into());
     }
 
@@ -537,6 +733,47 @@ impl App {
         }
     }
 
+    /// The chosen line is a filesystem that fills the disk.
+    fn whole_content(&self) -> bool {
+        let free = matches!(self.rows().get(self.row), Some(Row::Free(_)));
+        let mut disk = self.current_disk().into_iter();
+        free && disk.any(|d| d.disk.content.is_some() && !d.new_table)
+    }
+
+    /// What holds the chosen line, and its number.
+    pub(crate) fn chosen_use(&self) -> Option<(u32, &str)> {
+        let disk = &self.current_disk()?.disk;
+        let number = match self.selected_part() {
+            Some(part) => part.part.number,
+            None if self.whole_content() => 0,
+            None => return None,
+        };
+        let mut parts = disk.table.partitions.iter();
+        let by = match number {
+            0 => disk.in_use.as_deref(),
+            _ => parts.find(|p| p.number == number)?.in_use.as_deref(),
+        };
+        Some((number, by?))
+    }
+
+    /// Only what a file manager mounts: the rest belongs to the live system.
+    fn ask_release(&mut self) {
+        let external = |by: &str| {
+            let mut places = ["/run/media", "/media", "/mnt"].iter();
+            places.any(|place| {
+                by.strip_prefix(place)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+        };
+        match self.chosen_use() {
+            None => self.say("Eso no está montado."),
+            Some((number, by)) if external(by) => {
+                self.dialog = Some(Dialog::Ask(Question::Release { number }));
+            }
+            Some(_) => self.say("Eso lo está usando el sistema: no se puede desmontar desde acá."),
+        }
+    }
+
     fn has_edits(&self) -> bool {
         let disks = self.draft().disks.iter().map(|d| d.disk.clone()).collect();
         *self.draft() != Draft::from_disks(disks)
@@ -575,8 +812,11 @@ impl App {
         self.row = self.row.min(self.rows().len().saturating_sub(1));
     }
 
-    fn scroll_by(&mut self, step: isize) {
-        let max = summary::max_scroll(self, self.size.into());
+    pub(crate) fn scroll_by(&mut self, step: isize) {
+        let max = match self.screen {
+            Screen::Summary => summary::max_scroll(self, self.size.into()),
+            _ => install::max_scroll(self, self.size.into()),
+        };
         self.scroll = self.scroll.saturating_add_signed(step).min(max);
     }
 
@@ -591,7 +831,7 @@ impl App {
             _ => return,
         };
         match self.screen {
-            Screen::Summary => self.scroll_by(step),
+            Screen::Summary | Screen::Installing | Screen::Finished => self.scroll_by(step),
             Screen::Disks if step != 0 => self.move_by(step),
             Screen::Disks => match disks::hit(self, self.size.into(), mouse.column, mouse.row) {
                 Some(disks::Hit::Disk(index)) => {
@@ -605,13 +845,20 @@ impl App {
                 }
                 None => {}
             },
+            screen if step == 0 => {
+                let page = match screen {
+                    Screen::Locale => locale::page(self),
+                    Screen::Network => network::page(self),
+                    Screen::Software => software::page(self),
+                    _ => user::page(self),
+                };
+                if let Some(field) = page.hit(self.size.into(), mouse.column, mouse.row) {
+                    self.wizard.field = field;
+                }
+            }
             _ => {}
         }
     }
-}
-
-pub(crate) fn nothing_written(error: &ApplyError) -> bool {
-    error.touched().is_empty() && !matches!(error, ApplyError::Format { .. })
 }
 
 /// Partitions and free spaces in the order they have on the disk.

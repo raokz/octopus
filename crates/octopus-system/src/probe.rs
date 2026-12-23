@@ -16,6 +16,15 @@ pub struct Probe {
     pub disks: Vec<Disk>,
     /// The stick this system booted from. It is left out of `disks`.
     pub hidden_boot_disk: Option<String>,
+    pub unreadable: Vec<Unreadable>,
+}
+
+/// A disk that is there but whose table cannot be read. It is not offered:
+/// showing it as empty would invite to erase it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unreadable {
+    pub path: String,
+    pub reason: String,
 }
 
 #[derive(Deserialize)]
@@ -39,6 +48,8 @@ struct Device {
     rota: bool,
     #[serde(default)]
     rm: bool,
+    #[serde(default)]
+    ro: bool,
     #[serde(default)]
     log_sec: u64,
     fstype: Option<String>,
@@ -83,7 +94,7 @@ pub(crate) fn lsblk() -> Cmd {
             "--json",
             "--bytes",
             "--output",
-            "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,ROTA,RM,LOG-SEC,PTTYPE,FSTYPE,LABEL,PKNAME,MOUNTPOINTS",
+            "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,ROTA,RM,RO,LOG-SEC,PTTYPE,FSTYPE,LABEL,PKNAME,MOUNTPOINTS",
         ],
     )
 }
@@ -91,13 +102,23 @@ pub(crate) fn lsblk() -> Cmd {
 pub fn probe(runner: &dyn CommandRunner) -> Result<Probe, RunError> {
     let hidden_boot_disk = boot_disk(runner)?;
     let devices: Lsblk = json(runner, &lsblk())?;
-    let mut disks = devices
+    let shown = devices
         .blockdevices
         .iter()
         .filter(|d| d.kind == "disk" && d.size > 0 && !d.name.starts_with("zram"))
-        .filter(|d| hidden_boot_disk.as_ref() != Some(&d.path))
-        .map(|d| read_disk(runner, d))
-        .collect::<Result<Vec<_>, _>>()?;
+        .filter(|d| hidden_boot_disk.as_ref() != Some(&d.path));
+    let mut disks = Vec::new();
+    let mut unreadable = Vec::new();
+    for device in shown {
+        match read_disk(runner, device) {
+            Ok(disk) => disks.push(disk),
+            Err(RunError::NotFound(program)) => return Err(RunError::NotFound(program)),
+            Err(error) => unreadable.push(Unreadable {
+                path: device.path.clone(),
+                reason: error.reason(),
+            }),
+        }
+    }
     disks.sort_by_key(|d| {
         let kind = match d.kind {
             DiskKind::Nvme => 0,
@@ -109,6 +130,7 @@ pub fn probe(runner: &dyn CommandRunner) -> Result<Probe, RunError> {
     Ok(Probe {
         disks,
         hidden_boot_disk,
+        unreadable,
     })
 }
 
@@ -215,6 +237,7 @@ fn read_table(
                 label: contents.and_then(|c| c.label.clone()),
                 lock: None,
                 in_use: contents.and_then(in_use),
+                read_only: contents.is_some_and(|c| c.ro),
             })
         })
         .collect::<Result<_, _>>()?;
@@ -376,19 +399,6 @@ pub(crate) mod tests {
         assert_eq!((table.first_lba, table.last_lba), (34, 1_953_525_134));
     }
     #[test]
-    fn a_disk_that_cannot_be_read_is_an_error_not_an_empty_disk() {
-        let runner = base()
-            .on(
-                "sfdisk --json /dev/sda",
-                1,
-                "",
-                "sfdisk: cannot open /dev/sda: Input/output error",
-            )
-            .on("smartctl --json --health /dev/sda", 0, GOOD, "")
-            .on(FINDMNT, 1, "", "");
-        assert!(matches!(probe(&runner), Err(RunError::Failed { .. })));
-    }
-    #[test]
     fn smart_failure_is_reported() {
         let sda = "smartctl --json --health /dev/sda";
         let with = |runner: FakeRunner| {
@@ -453,5 +463,47 @@ pub(crate) mod tests {
             .map(|p| p.in_use.as_deref())
             .collect();
         assert_eq!(used, [Some("[SWAP]"), Some("secreto"), None]);
+    }
+
+    #[test]
+    fn one_unreadable_disk_does_not_hide_the_others() {
+        let runner = base()
+            .on(
+                "sfdisk --json /dev/sda",
+                1,
+                "",
+                "sfdisk: cannot open /dev/sda: Input/output error",
+            )
+            .on("smartctl --json --health /dev/sda", 0, GOOD, "")
+            .on(FINDMNT, 1, "", "");
+        let probe = probe(&runner).unwrap();
+        // never shown as an empty disk either
+        assert_eq!(paths(&probe), ["/dev/nvme0n1", "/dev/sdb"]);
+        assert_eq!(probe.unreadable.len(), 1);
+        assert_eq!(probe.unreadable[0].path, "/dev/sda");
+        assert!(probe.unreadable[0].reason.contains("Input/output error"));
+    }
+    #[test]
+    fn a_read_only_partition_is_noticed() {
+        let tree = LSBLK.replacen(
+            r#""path": "/dev/nvme0n1p3""#,
+            r#""ro": true, "path": "/dev/nvme0n1p3""#,
+            1,
+        );
+        assert_ne!(tree, LSBLK);
+        let line = lsblk().to_string();
+        let runner = this_pc()
+            .only_drop(&line)
+            .on(&line, 0, &tree, "")
+            .on(FINDMNT, 1, "", "");
+        let disks = probe(&runner).unwrap().disks;
+        let read_only: Vec<_> = disks[0]
+            .table
+            .partitions
+            .iter()
+            .map(|p| p.read_only)
+            .collect();
+        assert_eq!(read_only, [false, false, true, false]);
+        assert!(line.contains(",RO,"));
     }
 }

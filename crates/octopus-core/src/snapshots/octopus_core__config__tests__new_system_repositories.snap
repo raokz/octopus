@@ -1,0 +1,33 @@
+---
+source: crates/octopus-core/src/config.rs
+expression: text
+---
+# General
+[options]
+HoldPkg     = pacman glibc
+Architecture = x86_64 x86_64_v3 x86_64_v4
+ParallelDownloads = 5
+
+#[core-testing]
+#Include = /etc/pacman.d/mirrorlist
+
+[cachyos-znver4]
+Include = /etc/pacman.d/cachyos-v4-mirrorlist
+
+[cachyos-core-znver4]
+Include = /etc/pacman.d/cachyos-v4-mirrorlist
+
+[cachyos-extra-znver4]
+Include = /etc/pacman.d/cachyos-v4-mirrorlist
+
+[cachyos]
+Include = /etc/pacman.d/cachyos-mirrorlist
+
+[core]
+Include = /etc/pacman.d/mirrorlist
+
+[extra]
+Include = /etc/pacman.d/mirrorlist
+
+#[multilib]
+#Include = /etc/pacman.d/mirrorlist

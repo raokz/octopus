@@ -1,0 +1,49 @@
+---
+source: crates/octopus/tests/screens.rs
+expression: "render(a, 140, 45)"
+---
+ Octopus · 1/7 Idioma y teclado
+┌ Idioma, teclado y hora ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                          │
+│  Idioma            Español, Argentina                                                                                                    │
+│                                                                                                                                          │
+│  Teclado           Latinoamericano                                                                                                       │
+│                                                                                                                                          │
+│► Zona horaria      ◄ America/Argentina/Buenos_Aires ►                                                                                    │
+│                    buscar: arg█                                                                                                          │
+│                      America/Argentina/Cordoba                                                                                           │
+│                                                                                                                                          │
+│  Probar el teclado                                                                                                                       │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+
+
+
+
+ ↑↓ campo  ←→ cambiar  Enter seguir  F1 ayuda  Esc salir

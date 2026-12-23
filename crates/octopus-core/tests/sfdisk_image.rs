@@ -66,6 +66,7 @@ fn read(image: &Path) -> Disk {
             label: None,
             lock: None,
             in_use: None,
+            read_only: false,
         })
         .collect();
     disk

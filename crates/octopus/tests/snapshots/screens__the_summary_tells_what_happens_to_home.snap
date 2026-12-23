@@ -1,0 +1,49 @@
+---
+source: crates/octopus/tests/screens.rs
+expression: "render(&a, 80, 45)"
+---
+ Octopus · 6/7 Resumen
+┌ Esto es lo que va a pasar ───────────────────────────────────────────────────┐
+│ Corsair MP600 · TEST0001 · 931,5 GB · /dev/nvme0n1                           │
+│   se conserva  1   200 MB    FAT32                                           │
+│   se conserva  2   16 MB     —                                               │
+│   se conserva  3   243 GB    NTFS                                            │
+│   se conserva  4   900 MB    NTFS                                            │
+│   crear        5   4 GB      FAT32    /boot                                  │
+│   crear        6   683,4 GB  BTRFS    /                                      │
+│                                                                              │
+│ ST1000LM014 · TEST0002 · 931,5 GB · /dev/sda                                 │
+│   se conserva  1   931,5 GB  EXT4     /home                                  │
+│                                                                              │
+│ Sistema                                                                      │
+│   Idioma       Español, Argentina                                            │
+│   Teclado      Latinoamericano (latam, la-latin1)                            │
+│   Hora         America/Argentina/Buenos_Aires                                │
+│   Equipo       smooty                                                        │
+│   Compositor   Mango                                                         │
+│   Shell        Sin shell                                                     │
+│   Paquetes     calculando…                                                   │
+│   Servicios    NetworkManager, systemd-timesyncd, fstrim.timer, greetd       │
+│   Arranque     Limine, con una entrada nueva en la placa                     │
+│   Windows      se suma al menú de arranque; su partición no se toca          │
+│   Reloj        queda en hora local, para que Windows no la muestre corrida   │
+│                                                                              │
+│ Usuario                                                                      │
+│   Nombre       ana, administra con sudo (grupo wheel)                        │
+│   root         recibe la misma contraseña                                    │
+│   Entrada      pide la contraseña                                            │
+│   Carpeta      se usa /home/ana, que ya existe: no se pisa ningún archivo y  │
+│                sigue siendo del usuario 1234                                 │
+│   Mango        si ya hay una configuración, pasa a llamarse                  │
+│                mango.bak-AAAAMMDD-HHMMSS                                     │
+│   Enlaces      si .config lleva a un lugar que no existe, se renombra igual  │
+│   Caché        ~/.cache va en el disco del sistema: /var/cache/home-ana      │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+ Para empezar, escribí: INSTALAR
+ > █
+
+ ↑↓ recorrer  F5 comprobar de nuevo  Enter empezar  Esc volver

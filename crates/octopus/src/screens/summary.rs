@@ -3,6 +3,7 @@
 use octopus_core::confirm::confirmation_phrase;
 use octopus_core::disk::Partition;
 use octopus_core::draft::{Action, DiskDraft};
+use octopus_core::plan::InstallPlan;
 use octopus_core::rules::check;
 use octopus_core::size::format_size;
 use ratatui::Frame;
@@ -27,7 +28,8 @@ struct Areas {
 fn areas(app: &App, size: Size) -> Areas {
     let phrase = confirmation_phrase(app.draft()).chars().count();
     // the sentence with the phrase, what is typed and a notice
-    let sentence = (phrase + 30).div_ceil(usize::from(size.width) - 10);
+    let width = usize::from(size.width).saturating_sub(10).max(1);
+    let sentence = (phrase + 30).div_ceil(width).min(10);
     let whole = Rect::new(0, 0, size.width, size.height);
     let [_, list, prompt, keys] = Layout::vertical([
         Constraint::Length(1),
@@ -89,7 +91,12 @@ pub fn draw(frame: &mut Frame, app: &App) {
     frame.render_widget(Paragraph::new(prompt).wrap(Wrap { trim: true }), area);
     let help = keys(
         app,
-        &[("↑↓", "recorrer"), ("Enter", "empezar"), ("Esc", "volver")],
+        &[
+            ("↑↓", "recorrer"),
+            ("F5", "comprobar de nuevo"),
+            ("Enter", "empezar"),
+            ("Esc", "volver"),
+        ],
     );
     frame.render_widget(help, areas.keys);
 }
@@ -103,6 +110,10 @@ fn lines<'a>(app: &App, width: u16) -> Vec<Line<'a>> {
             lines.push(Line::default());
         }
         disk_lines(app, disk, &mut lines);
+    }
+    if let Some(plan) = app.plan() {
+        lines.push(Line::default());
+        plan_lines(app, &plan, &mut lines);
     }
     let warnings = check(app.draft());
     if !warnings.is_empty() {
@@ -159,7 +170,10 @@ fn disk_lines(app: &App, d: &DiskDraft, lines: &mut Vec<Line<'_>>) {
     parts.sort_by_key(|p| p.part.start);
     for p in parts {
         let fs = text::filesystem(p.fs.as_ref());
-        let mount = p.mount.as_deref().unwrap_or_default();
+        let mut mount = p.mount.clone().unwrap_or_default();
+        if let Some(subvol) = &p.subvol {
+            mount += &format!(" (subvolumen {subvol})");
+        }
         let rest = format!("{mount}  {}", text::label(p.label.as_deref()));
         let (action, style) = match p.action {
             Action::Keep => ("se conserva", Style::new()),
@@ -172,5 +186,86 @@ fn disk_lines(app: &App, d: &DiskDraft, lines: &mut Vec<Line<'_>>) {
             let label = text::label(p.part.label.as_deref());
             lines.push(loss(vec![old.into(), lock(&p.part), label]));
         }
+    }
+}
+
+/// Everything that is not a partition.
+fn plan_lines(app: &App, plan: &InstallPlan, lines: &mut Vec<Line<'_>>) {
+    let title = |text: &str| Line::styled(format!(" {text}"), app.theme.accent);
+    let row = |name: &str, what: String| Line::raw(format!("   {}{what}", text::fit(name, 13)));
+    let catalog = &app.setup.catalog;
+    let name = |id: &str| catalog.component(id).map_or(id.into(), |c| c.name.clone());
+    let system = &plan.system;
+
+    lines.push(title("Sistema"));
+    lines.push(row("Idioma", text::language(&system.locale)));
+    let keyboard = &system.keyboard;
+    let codes = format!(
+        "{} ({}, {})",
+        keyboard.name, keyboard.layout, keyboard.console
+    );
+    lines.push(row("Teclado", codes));
+    lines.push(row("Hora", system.timezone.clone()));
+    lines.push(row("Equipo", system.hostname.clone()));
+    lines.push(row("Compositor", name(&plan.compositor)));
+    let shell = plan.shell.as_deref().map_or("Sin shell".into(), name);
+    lines.push(row("Shell", shell));
+    lines.push(match &app.checked {
+        None => row("Paquetes", "calculando…".into()),
+        Some(Ok(resolved)) => {
+            let size = format_size(resolved.download_bytes);
+            let count = resolved.packages.len();
+            row("Paquetes", format!("{count}, {size} para bajar"))
+        }
+        Some(Err(error)) => row("Paquetes", text::preflight_error(error)).style(app.theme.lost),
+    });
+    lines.push(row("Servicios", catalog.services.join(", ")));
+    lines.push(row(
+        "Arranque",
+        "Limine, con una entrada nueva en la placa".into(),
+    ));
+    if plan.windows_boot.is_some() {
+        lines.push(row(
+            "Windows",
+            "se suma al menú de arranque; su partición no se toca".into(),
+        ));
+        let clock = "queda en hora local, para que Windows no la muestre corrida";
+        lines.push(row("Reloj", clock.into()));
+    }
+
+    lines.push(Line::default());
+    lines.push(title("Usuario"));
+    let user = &plan.user;
+    lines.push(row(
+        "Nombre",
+        format!("{}, administra con sudo (grupo wheel)", user.name),
+    ));
+    lines.push(row("root", "recibe la misma contraseña".into()));
+    let login = match user.autologin {
+        true => "entra sin contraseña al encender",
+        false => "pide la contraseña",
+    };
+    lines.push(row("Entrada", login.into()));
+    match user.reuse {
+        Some(owner) => {
+            let folder = format!(
+                "se usa /home/{}, que ya existe: no se pisa ningún archivo y sigue siendo del \
+                 usuario {}",
+                user.name, owner.uid
+            );
+            lines.push(row("Carpeta", folder));
+            let mango = "si ya hay una configuración, pasa a llamarse mango.bak-AAAAMMDD-HHMMSS";
+            lines.push(row("Mango", mango.into()));
+            let links = "si .config lleva a un lugar que no existe, se renombra igual";
+            lines.push(row("Enlaces", links.into()));
+        }
+        None => lines.push(row("Carpeta", format!("se crea /home/{}", user.name))),
+    }
+    if user.cache_on_root {
+        let cache = format!(
+            "~/.cache va en el disco del sistema: /var/cache/home-{}",
+            user.name
+        );
+        lines.push(row("Caché", cache));
     }
 }
