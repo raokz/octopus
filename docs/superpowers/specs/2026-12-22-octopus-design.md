@@ -142,7 +142,7 @@ Es el caso del HDD, así que tiene reglas propias:
 - Si se usa, el usuario nuevo recibe el mismo número de usuario que el dueño de la carpeta, y su grupo principal el mismo número de grupo, para que los archivos sigan siendo suyos. Si el dueño es root o un número menor que 1000, no se permite usarla.
 - No se pisa ningún archivo: solo se agregan los que faltan. Si ya hay una configuración de Mango, se renombra a `mango.bak-AAAAMMDD-HHMM` antes de poner la nueva, y el resumen lo avisa.
 - Otras carpetas de usuario quedan como están.
-- Si `/home` está en un disco mecánico, `~/.cache` va en el NVMe: un enlace a `/var/cache/home-<usuario>`, como en la guía de instalación. Al reinstalar ese enlace queda apuntando a algo que ya no existe, así que el instalador vuelve a crear el destino. Si `~/.cache` es una carpeta común, no la toca.
+- Si `/home` está en un disco mecánico, `~/.cache` va en el NVMe: un enlace a `/var/cache/home-<usuario>`, como en la guía de instalación. Al reinstalar ese enlace queda apuntando a algo que ya no existe, así que el instalador vuelve a crear el destino, aunque `/home` ahora esté en un disco rápido: sin él no se abre ninguna aplicación. Si `~/.cache` es una carpeta común, no la toca.
 
 ### BTRFS
 
@@ -227,9 +227,9 @@ El resumen lista cada disco por modelo y número de serie, y cada partición con
 
 | Paso | Qué hace | Si falla |
 |---|---|---|
-| 1. Particiones | `sfdisk`, un disco por vez. Las particiones que se conservan mantienen número, inicio, tamaño e identificador | Se detiene. Muestra qué disco se llegó a modificar y ofrece restaurar su tabla |
+| 1. Particiones | `sfdisk`, un disco por vez. Las particiones que se conservan mantienen número, inicio, tamaño e identificador | Se detiene. Muestra qué disco se llegó a modificar y ofrece restaurar su tabla. Reintentar, solo después de restaurarla |
 | 2. Formato y montaje | `mkfs`, subvolúmenes y montaje en `/mnt` | Reintentar |
-| 3. Sistema base | `pacstrap` con los repositorios de Arch y de CachyOS. Antes escribe el teclado y el idioma de la consola | Reintentar; no baja de nuevo lo que ya tiene |
+| 3. Sistema base | `pacstrap` con los repositorios de Arch y de CachyOS. Antes escribe el teclado y el idioma de la consola | Reintentar; no baja de nuevo lo que ya tiene. Al terminar bien, borra lo bajado |
 | 4. Configuración | `fstab` por UUID, idioma, teclado, hora, nombre del equipo, servicios | Reintentar |
 | 5. Usuario | Cuenta, grupos, contraseña, carpeta personal. En una carpeta existente, `useradd -M` y copia solo de lo que falta | Reintentar |
 | 6. Arranque | Limine en su propia partición, un menú fijo con los dos kernels (`root=UUID=…` y, con BTRFS, `rootflags=subvol=/@`) y entrada en la placa. Si detecta Windows, lo suma al menú | Reintentar |

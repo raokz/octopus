@@ -1,6 +1,6 @@
 # Octopus, etapa 2: instalación. Plan de implementación
 
-> **Estado:** aprobado por el usuario el 22/12/2026, en su versión mínima y con ejecución directa.
+> **Estado:** aprobado por el usuario el 22/12/2026, en su versión mínima y con ejecución directa. Ejecutado el mismo día: los resultados están en `docs/stage-2-results.md`.
 >
 > **Para quien lo ejecute:** SUB-SKILL REQUERIDA: `superpowers:executing-plans`. Los pasos usan casillas (`- [ ]`).
 
