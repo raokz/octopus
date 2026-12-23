@@ -355,7 +355,7 @@ Cada etapa tiene su propio plan.
 
 - Etapa 1: que `sfdisk` conserve los identificadores al agregar particiones.
 - Etapa 2: que Limine arranque Windows desde su menú. Funciona con un programa sustituto en una máquina virtual; falta con Windows.
-- Etapa 3: el comando funciona en la ISO oficial, también desde Ventoy, en una máquina virtual. Falta en la PC real.
+- Etapa 3: el comando publicado funciona en la ISO oficial, en una máquina virtual. Con Ventoy se comprobó antes de publicar. Falta en la PC real.
 - Etapa 4: que `mango-session.target` arranque los servicios de Smooty.
 
 ## 13. Queda a criterio de quien construye

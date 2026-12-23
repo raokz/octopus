@@ -17,6 +17,7 @@ Comprobado el 22/12/2026 con la ISO oficial `cachyos-desktop-linux-261123.iso`, 
 | Descarga dañada, sin internet, sin terminal, BIOS, otro procesador, un sistema ya instalado | Lo dice, y no ejecuta nada |
 | La red aparece unos segundos después | Espera |
 | Sale una versión nueva justo en el medio | El guion y el programa son siempre de la misma versión |
+| `v0.1.0`, publicada el 22/12/2026 por GitHub al crear la etiqueta: el comando real, con su dirección de internet | Baja, instala, termina con "Listo" en 81 segundos y el sistema nuevo arranca |
 | Las pruebas de la etapa 2 | Siguen pasando todas |
 
 ## Qué se corrigió en el programa
@@ -46,7 +47,6 @@ No encontró ninguna forma de que escriba en un disco real. Corregido, cada cosa
 
 ## Lo que falta comprobar
 
-- La publicación desde GitHub y el comando con su dirección real: hace falta publicar `v0.1.0`.
 - El comando en la PC, en modo prueba: que los dos discos y los candados de Windows sean los correctos, que el pendrive no aparezca y que `sudo sfdisk --dump` dé lo mismo antes y después.
 - Una ISO realmente vieja. El mensaje se probó con el error que da `pacman` cuando no conoce la llave.
 
