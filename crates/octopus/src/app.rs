@@ -186,6 +186,8 @@ pub struct App {
     pub(crate) theme: Theme,
     pub(crate) size: (u16, u16),
     unreadable: Vec<Unreadable>,
+    /// The stick of the live system may be among the disks.
+    pub(crate) unknown_stick: bool,
     pub(crate) mode: Mode,
     ticket: u32,
 }
@@ -194,6 +196,7 @@ impl App {
     pub fn new(probe: Probe, setup: Setup) -> Self {
         Self {
             unreadable: probe.unreadable,
+            unknown_stick: probe.boot.unknown,
             screen: Screen::Locale,
             setup,
             ..Self::for_draft(Draft::from_disks(probe.disks))
@@ -220,6 +223,7 @@ impl App {
             theme: Theme::basic(),
             size: (80, 24),
             unreadable: Vec::new(),
+            unknown_stick: false,
             mode: Mode::Real,
             ticket: 0,
         }
@@ -317,6 +321,7 @@ impl App {
             }
             Msg::Rescanned(Ok(probe)) => {
                 self.unreadable = probe.unreadable;
+                self.unknown_stick = probe.boot.unknown;
                 self.history = History::new(Draft::from_disks(probe.disks));
                 self.dialog = None;
                 self.focus = Focus::Disks;

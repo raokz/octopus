@@ -10,6 +10,7 @@ use octopus_core::plan::Owner;
 use octopus_core::size::GIB;
 use octopus_system::apply::{ApplyError, Backup, Progress};
 use octopus_system::journal::{Outcome, Unfinished};
+use octopus_system::live::BootDisks;
 use octopus_system::peek::{HomeFolder, PeekError, PeekResult};
 use octopus_system::preflight::PreflightError;
 use octopus_system::probe::{Probe, Unreadable};
@@ -23,7 +24,7 @@ use ratatui::style::Color;
 fn app() -> App {
     probed(Probe {
         disks: vec![windows_nvme(), home_hdd()],
-        hidden_boot_disk: None,
+        boot: BootDisks::default(),
         unreadable: vec![],
     })
 }
@@ -562,7 +563,7 @@ fn rereading_warns_that_edits_are_lost() {
     assert_eq!(keys(&mut a, "<Enter>"), Some(Effect::Rescan));
     a.update(Msg::Rescanned(Ok(Probe {
         disks: vec![home_hdd()],
-        hidden_boot_disk: None,
+        boot: BootDisks::default(),
         unreadable: vec![],
     })));
     assert_eq!(a.draft(), &Draft::from_disks(vec![home_hdd()]));
@@ -604,7 +605,7 @@ fn disks_show_their_warnings() {
     disks[1].removable = true;
     let a = probed(Probe {
         disks,
-        hidden_boot_disk: None,
+        boot: BootDisks::default(),
         unreadable: vec![],
     });
     let text = render(&a, 80, 24);
@@ -620,7 +621,7 @@ fn help_and_no_disks() {
     insta::assert_snapshot!(render(&a, 80, 24));
     let mut none = probed(Probe {
         disks: vec![],
-        hidden_boot_disk: None,
+        boot: BootDisks::default(),
         unreadable: vec![],
     });
     assert!(render(&none, 80, 24).contains("No hay discos"));
@@ -688,7 +689,7 @@ fn a_whole_disk_filesystem_can_be_looked_at() {
 fn unreadable_disks_are_listed_with_their_reason() {
     let a = probed(Probe {
         disks: vec![windows_nvme()],
-        hidden_boot_disk: None,
+        boot: BootDisks::default(),
         unreadable: vec![Unreadable {
             path: "/dev/sdb".into(),
             reason: "Input/output error".into(),
@@ -707,7 +708,7 @@ fn unreadable_disks_are_listed_with_their_reason() {
 fn first(setup: Setup) -> App {
     let probe = Probe {
         disks: vec![windows_nvme(), home_hdd()],
-        hidden_boot_disk: None,
+        boot: BootDisks::default(),
         unreadable: vec![],
     };
     App::new(probe, setup)
@@ -1162,4 +1163,30 @@ fn a_click_chooses_a_line() {
     }));
     keys(&mut a, "2");
     assert!(render(&a, 80, 24).contains("smooty2"));
+}
+
+#[test]
+fn the_disks_screen_says_when_the_stick_is_unknown() {
+    let say = "No sé desde qué pendrive arrancaste: fijate de no elegirlo";
+    let mut probe = Probe {
+        disks: vec![windows_nvme(), home_hdd()],
+        boot: BootDisks::default(),
+        unreadable: vec![],
+    };
+    // the column of the disks
+    let flat = |a: &App| {
+        let mut text = String::new();
+        for line in render(a, 80, 24).lines() {
+            text.extend(line.chars().take(27).filter(|c| *c != '│'));
+            text.push(' ');
+        }
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    assert!(!flat(&probed(probe.clone())).contains(say));
+    probe.boot.unknown = true;
+    let mut a = probed(probe.clone());
+    assert!(flat(&a).contains(say), "{}", flat(&a));
+    probe.boot.unknown = false; // it can be found later
+    a.update(Msg::Rescanned(Ok(probe)));
+    assert!(!flat(&a).contains(say));
 }

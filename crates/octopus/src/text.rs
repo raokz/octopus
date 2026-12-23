@@ -14,6 +14,8 @@ use octopus_system::steps::{Step, StepError};
 use crate::app::Restore;
 use crate::installing::Installation;
 
+pub const UNKNOWN_STICK: &str = "No sé desde qué pendrive arrancaste: fijate de no elegirlo.";
+
 /// Cuts or pads to an exact width.
 pub fn fit(text: &str, width: usize) -> String {
     let count = text.chars().count();

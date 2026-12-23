@@ -709,6 +709,12 @@ pub(crate) mod tests {
                 "",
                 "",
             )
+            .on(
+                "findmnt --noheadings --output SOURCE /run/archiso/airootfs",
+                1,
+                "",
+                "",
+            )
             .accept("dd if=/dev/vd");
         for path in ["/dev/vda", "/dev/vdb"] {
             runner = runner
