@@ -25,3 +25,7 @@ vm-install:
 vm-keyboard folder:
     vm/keyboard.sh {{folder}}
     vm/boot.py {{folder}} normal
+
+# the command in the official ISO (three machines at a time, 20 GB of memory)
+vm-iso folder: dist
+    printf '%s\n' install small konsole | xargs -P 3 -I{} vm/iso.py {{folder}}/{} {}

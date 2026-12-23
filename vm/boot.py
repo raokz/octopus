@@ -70,12 +70,18 @@ sleep 3; echo EMERGENCY
 
 
 class Machine:
-    def __init__(self, folder, name, disks, script, target="graphical"):
+    """With `keep`, what is written to the disks and to the firmware stays."""
+
+    def __init__(
+        self, folder, name, disks, script, target="graphical", memory="6G", more=(), keep=False
+    ):
         self.folder = os.path.abspath(folder)
         self.dir = f"{self.folder}/boot-{name}"
         shutil.rmtree(self.dir, ignore_errors=True)
         os.makedirs(self.dir)
-        shutil.copy(f"{self.folder}/vars.fd", f"{self.dir}/vars.fd")
+        firmware = f"{self.folder}/vars.fd"
+        if not keep:
+            firmware = shutil.copy(firmware, f"{self.dir}/vars.fd")
         self.shots = 0
         self.started = time.time()
         unit = (
@@ -88,17 +94,19 @@ class Machine:
             f"systemd.unit-dropin.{target}.target": wants,
         }
         args = ["qemu-system-x86_64", "-enable-kvm", "-machine", "q35", "-cpu", "host"]
-        args += ["-m", "6G", "-smp", "6", "-display", "none", "-device", "virtio-vga"]
+        args += ["-m", memory, "-smp", "6", "-display", "none", "-device", "virtio-vga"]
         flash = "if=pflash,format=raw,unit"
         args += ["-drive", f"{flash}=0,readonly=on,file={FIRMWARE}"]
-        args += ["-drive", f"{flash}=1,file={self.dir}/vars.fd"]
+        args += ["-drive", f"{flash}=1,file={firmware}"]
         for disk in disks:
             path = f"{self.folder}/{disk}.img"
-            args += ["-drive", f"file={path},format=raw,if=virtio,snapshot=on"]
+            snapshot = "off" if keep else "on"
+            args += ["-drive", f"file={path},format=raw,if=virtio,snapshot={snapshot}"]
         args += ["-nic", "user,model=virtio-net-pci"]
         args += ["-serial", f"file:{self.dir}/firmware.txt"]
         args += ["-serial", f"file:{self.dir}/answers.txt"]
         args += ["-qmp", f"unix:{self.dir}/qmp,server=on,wait=off"]
+        args += more
         for number, (credential, text) in enumerate(credentials.items()):
             path = f"{self.dir}/credential{number}"
             with open(path, "w") as file:
