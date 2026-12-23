@@ -70,6 +70,7 @@ Cada línea tiene su prueba en la tarea indicada.
 | `install.sh` | Lo que baja `curl`. En el repositorio dice `VERSION=dev` |
 | `release/build.sh` | Arma `dist/`: guion con su versión, programa y sumas. Lo usan GitHub y las pruebas |
 | `release/test_install.py` | Pruebas de `install.sh` con un servidor local y programas falsos |
+| `release/check-tag.sh` | Dice si una etiqueta se puede publicar |
 | `.github/workflows/test.yml` | Lo de ahora, más `shellcheck` y las pruebas del guion. Se puede llamar desde otro flujo |
 | `.github/workflows/release.yml` | Con una etiqueta `v*`: prueba, compila y publica |
 | `crates/octopus-system/src/live.rs` | Todo lo propio de correr en una ISO: pendrive de arranque, llaves, herramientas |
@@ -95,7 +96,7 @@ Se prueban en orden y se usa la primera que encuentre algo:
 2. `cat /proc/cmdline`. El valor de `archisosearchuuid=` es el `UUID` de un `iso9660`; `img_dev=` y `archisodevice=` pueden ser `UUID=…`, `LABEL=…`, `/dev/disk/by-*/…` o un dispositivo; `archisolabel=` es una etiqueta. Se busca en `lsblk`, al que se le suman `UUID` y `PARTLABEL`. Cuentan **todos** los que coincidan.
 3. Un disco extraíble con una partición de etiqueta `VTOYEFI`.
 
-De cada uno se sube hasta el disco físico con `lsblk --inverse`, como ahora. Es una ISO si `systemd-detect-virt` no importa y existe `/run/archiso` (`findmnt /run/archiso/airootfs`). `unknown` es verdadero si es una ISO y no se encontró nada.
+De cada uno se sube hasta el disco físico con `lsblk --inverse`, como ahora. Es una ISO si `findmnt /run/archiso/airootfs` da 0. `unknown` es verdadero si es una ISO y no se encontró nada.
 
 - [ ] **Paso 1: pruebas que fallan** en `live.rs`, con `FakeRunner` y las salidas reales de la ISO:
 
@@ -151,7 +152,7 @@ pub fn unmount(runner, target)                                            // sam
 #[test] fn an_old_iso_is_explained()                      // contains "bajá la actual"
 ```
 
-Para no esperar en las pruebas, la pausa es un campo de `Context` (`retry_wait: Duration`).
+`Context` suma dos campos: `retry_wait: Duration`, para no esperar en las pruebas, y `stop: &AtomicBool`, que hoy solo conoce `install`.
 
 - [ ] **Paso 2:** `cargo test --workspace`. Esperado: fallan las nuevas.
 - [ ] **Paso 3:** implementar.
@@ -203,7 +204,7 @@ Orden de `main "$@"`, con `set -euo pipefail` adentro:
 |---|---|
 | Hay una terminal: `/dev/tty` se puede abrir | `Hace falta una terminal.` |
 | `uname -m` es `x86_64` | `Octopus es solo para PC de 64 bits (x86-64).` |
-| Sin `--demo`: existe `/run/archiso` | `Esto no parece la ISO de CachyOS. Octopus se usa desde ahí, para no tocar un sistema instalado. Para ver un ejemplo: …` |
+| Sin `--demo`: existe `/run/archiso` | `Esto no parece la ISO de CachyOS. Octopus se usa desde ahí, para no tocar un sistema instalado. Para ver un ejemplo, agregá al final del comando: -s -- --demo` |
 | Sin `--demo`: existe `/sys/firmware/efi` | `La PC arrancó en modo BIOS. Elegí la entrada UEFI del pendrive.` |
 | Baja `SHA256SUMS` y `octopus` de la misma versión | `No se pudo bajar Octopus. ¿Hay internet?` y la dirección |
 | `sha256sum --check` de `octopus` | `La descarga llegó dañada. Probá de nuevo.` y borra la carpeta |
@@ -258,7 +259,9 @@ def test_tells_how_to_come_back(): ...                 # that command works, and
 
 **Archivos:** crear `vm/iso.py`; modificar `justfile` y, si hace falta compartir algo, `vm/boot.py`.
 
-**Produce:** `vm/iso.py <carpeta> <caso>`. Sirve `dist/` en `10.0.2.2`, arranca la ISO como pendrive USB de solo lectura y entra como `liveuser` (sin contraseña) por una consola virtio (`hvc0`). `tmux` en la máquina de afuera muestra esa consola a 80×24, y ahí se escribe y se lee. Un guion de `systemd` por SMBIOS, como en `vm/boot.py`, informa desde adentro.
+**Usa:** `dist/`, de la tarea 4.
+
+**Produce:** `vm/iso.py <carpeta> <caso>`. Sirve `dist/` en `10.0.2.2` (con `OCTOPUS_URL`), arranca la ISO como pendrive USB de solo lectura y entra como `liveuser` (sin contraseña) por una consola virtio (`hvc0`). `tmux` en la máquina de afuera muestra esa consola a 80×24, y ahí se escribe y se lee. Un guion de `systemd` por SMBIOS, como en `vm/boot.py`, informa desde adentro.
 
 | Caso | Qué hace | Qué tiene que pasar |
 |---|---|---|
