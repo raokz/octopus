@@ -74,7 +74,7 @@ pub fn user(ctx: &Context, tell: Tell) -> Result<(), StepError> {
     ctx.runner.check(&passwords)?;
 
     open_new_folders(ctx)?;
-    if user.cache_on_root {
+    if user.cache_on_root || links_to_an_earlier_cache(ctx) {
         move_cache(ctx)?;
     }
     Ok(())
@@ -104,6 +104,13 @@ fn open_new_folders(ctx: &Context) -> Result<(), StepError> {
         }
     }
     Ok(())
+}
+
+/// Of a system that is not there any more. No program opens a window while
+/// its cache leads nowhere.
+fn links_to_an_earlier_cache(ctx: &Context) -> bool {
+    fs::read_link(ctx.path(&format!("{}/.cache", ctx.home())))
+        .is_ok_and(|to| to.to_string_lossy().starts_with("/var/cache/home-"))
 }
 
 /// Programs keep thousands of small files there, too many for a mechanical

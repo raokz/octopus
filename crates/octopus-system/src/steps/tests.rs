@@ -656,6 +656,26 @@ fn cache_moves_to_the_fast_disk() {
     assert!(!world.exists("var/cache/home-ana"));
 }
 #[test]
+fn a_cache_link_of_an_earlier_installation_is_repaired() {
+    // no program opens a window while it leads nowhere
+    let mut world = World::before(Step::User);
+    world.plan.user.cache_on_root = false;
+    user_step(&world);
+    let link = world.target().join("home/ana/.cache");
+    std::os::unix::fs::symlink("/var/cache/home-old", &link).unwrap();
+    user_step(&world);
+    assert_eq!(
+        fs::read_link(&link).unwrap(),
+        Path::new("/var/cache/home-ana")
+    );
+    assert!(world.exists("var/cache/home-ana"));
+    // a place of the user, perhaps a disk that is not connected now
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink("/mnt/fast/cache", &link).unwrap();
+    user_step(&world);
+    assert_eq!(fs::read_link(&link).unwrap(), Path::new("/mnt/fast/cache"));
+}
+#[test]
 fn a_partition_inside_the_home_does_not_leave_it_to_root() {
     let mut world = World::new();
     let nvme = &mut world.plan.draft.disks[0];

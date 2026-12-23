@@ -290,6 +290,15 @@ fn old_home() {
     });
 }
 
+/// For `vm/keyboard.sh`, which does the rest with the real program.
+#[test]
+#[ignore = "needs a virtual machine"]
+fn only_the_disks_of_this_pc() {
+    Lab::new();
+    windows();
+    old_home();
+}
+
 #[test]
 #[ignore = "needs a virtual machine"]
 fn this_pc() {

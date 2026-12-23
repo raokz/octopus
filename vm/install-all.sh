@@ -1,32 +1,47 @@
 #!/usr/bin/env bash
-# Every installation test, three virtual machines at a time.
+# Installs, breaks and boots, with three virtual machines at a time.
 #
-#   vm/install-all.sh [folder]
+#   vm/install-all.sh [folder to keep]
 set -uo pipefail
 cd "$(dirname "$0")/.."
-run=${1:-$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/octopus-vm/run.XXXX")}
-mkdir -p "$run"
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/octopus-vm
+mkdir -p "$cache"
+if [ $# -gt 0 ]; then
+    run=$1
+    mkdir -p "$run"
+else
+    run=$(mktemp -d "$cache/run.XXXX")
+fi
 cargo test -p octopus-system --test install --no-run || exit 1
 
 one() {
-    local test=$1 folder=$run/$2 start=$SECONDS result=FAILED
+    local kind=$1 folder=$run/$2 name=$3 start=$SECONDS result=FAILED
     mkdir -p "$folder"
-    VM_LINES=40 vm/install.sh "$folder" "$test" "${@:3}" >"$folder/$test.out" 2>&1 && result=ok
-    echo "$result  $test  $((SECONDS - start)) s"
-    [ "$result" = ok ] || { cut -c1-600 "$folder/$test.out"; return 1; }
+    if [ "$kind" = install ]; then
+        VM_LINES=40 vm/install.sh "$folder" "$name"
+    else
+        python3 vm/boot.py "$folder" "$name"
+    fi >"$folder/$name.out" 2>&1 && result=ok
+    echo "$result  $kind  $name  $((SECONDS - start)) s"
+    [ "$result" = ok ] || { cut -c1-600 "$folder/$name.out"; return 1; }
 }
 export -f one
 export run
+together() { printf '%s\n' "$@" | xargs -P 3 -I{} bash -c 'one {}' || bad=1; }
 
-printf '%s\n' \
-    'this_pc pc' \
-    'on_two_empty_disks two' \
-    'killed_at_every_step killed' \
-    'a_cut_network_can_be_retried cut' \
-    'a_closed_terminal_leaves_whole_tables closed' \
-    'a_full_disk_says_so full' \
-    'a_missing_package_touches_nothing missing' |
-    xargs -P 3 -I{} bash -c 'one {}'
-bad=$?
-[ $bad = 0 ] && echo "all of them passed; the disks are in $run"
-exit $bad
+bad=0
+together \
+    'install pc this_pc' \
+    'install two on_two_empty_disks' \
+    'install killed killed_at_every_step' \
+    'install cut a_cut_network_can_be_retried' \
+    'install missing a_missing_package_touches_nothing' \
+    'install full a_full_disk_says_so' \
+    'install closed a_closed_terminal_leaves_whole_tables'
+together 'boot pc normal' 'boot pc lts' 'boot pc no_home' 'boot pc windows' 'boot two automatic'
+together 'install pc renew_boot'
+together 'boot pc renewed'
+
+[ $bad = 0 ] || { echo "something failed; everything is in $run"; exit 1; }
+echo "all of them passed in $SECONDS s"
+[ $# -gt 0 ] || rm -r "$run"
