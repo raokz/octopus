@@ -26,6 +26,7 @@ vm-keyboard folder:
     vm/keyboard.sh {{folder}}
     vm/boot.py {{folder}} normal
 
-# the command in the official ISO (three machines at a time, 20 GB of memory)
+# the command in the official ISO, also from Ventoy (three machines at a time,
+# with 24 GB of memory in all); see vm/iso.py and vm/ventoy.sh
 vm-iso folder: dist
-    printf '%s\n' install small konsole | xargs -P 3 -I{} vm/iso.py {{folder}}/{} {}
+    printf '%s\n' install ventoy ventoy_grub2 small konsole | xargs -P 3 -I{} vm/iso.py {{folder}}/{} {}

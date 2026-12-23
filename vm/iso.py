@@ -4,8 +4,8 @@
     vm/iso.py <folder> <case>
 
 The ISO is read from $OCTOPUS_ISO, or ~/.cache/octopus-iso/cachyos.iso, and is
-plugged in as a USB stick that cannot be written. What release/build.sh left in
-dist/ is what the command downloads, except in the case `published`.
+plugged in as a USB stick, where nothing gets written. The command downloads
+what release/build.sh left in dist/, except in the case `published`.
 
 The person is a tmux of 80x24 connected to a console of the machine. The disks
 are new each time and stay in <folder>, for vm/boot.py.
@@ -29,6 +29,7 @@ import boot
 
 DIST = pathlib.Path(__file__).resolve().parent.parent / "dist"
 ISO = pathlib.Path(os.environ.get("OCTOPUS_ISO") or "~/.cache/octopus-iso/cachyos.iso").expanduser()
+VENTOY = ISO.with_name("ventoy.img")  # made by vm/ventoy.sh
 PUBLISHED = "https://github.com/raokz/octopus/releases/latest/download/install.sh"
 STICK = "BOOTSTICK"  # the serial number, which the list of disks shows
 
@@ -42,6 +43,7 @@ US = {
 INSIDE = r"""
 wait_for 160 plasmashell || echo "desktop=never started"
 echo "copied=$(findmnt /run/archiso/bootmnt >/dev/null && echo no || echo yes)"
+echo "cmdline=$(cat /proc/cmdline)"
 echo DESKTOP
 # it opens by itself, late, and takes the keyboard
 wait_for 60 cachyos-hello || echo "hello=never started"
@@ -73,7 +75,7 @@ class Files(http.server.BaseHTTPRequestHandler):
 
 
 class Live(boot.Machine):
-    def __init__(self, folder, name, memory, published=False):
+    def __init__(self, folder, name, memory, published=False, stick=ISO):
         folder = os.path.abspath(folder)
         os.makedirs(folder, exist_ok=True)
         for disk, size in [("a", 40 << 30), ("b", 8 << 30)]:
@@ -89,7 +91,7 @@ class Live(boot.Machine):
             self.command = f"curl -fsSL {here}/install.sh | OCTOPUS_URL={here} bash"
         person = f"{folder}/boot-{name}/person"
         more = [
-            "-drive", f"file={self.stick()},format=raw,if=none,id=stick,readonly=on",
+            "-drive", f"file={stick},format=raw,if=none,id=stick,snapshot=on",
             "-device", "qemu-xhci",
             "-device", f"usb-storage,drive=stick,removable=on,bootindex=0,serial={STICK}",
             "-device", "virtio-serial-pci",
@@ -98,12 +100,15 @@ class Live(boot.Machine):
         ]  # fmt: skip
         super().__init__(folder, name, "ab", INSIDE, memory=memory, more=more, keep=True)
 
-    def stick(self):
-        return ISO
-
-    def desktop(self):
+    def desktop(self, before=()):
+        """`before` are the keys for a menu that comes first."""
         self.wait("BdsDxe: starting", 60, "firmware")
         time.sleep(3)
+        for key in before:
+            self.screen()
+            self.press(key)
+            time.sleep(3)
+        self.screen()
         self.press("ret")  # the menu of the ISO
         self.wait("DESKTOP", 170)
 
@@ -165,10 +170,10 @@ class Live(boot.Machine):
 NAMED = {"Enter", "Tab", "Up", "Down", "Left", "Right", "End", "Home", "Escape"}
 
 
-def whole(folder, name, published=False):
-    vm = Live(folder, name, "8G", published)
+def whole(folder, name, before=(), **how):
+    vm = Live(folder, name, "8G", **how)
     try:
-        vm.desktop()
+        vm.desktop(before)
         vm.log_in()
         vm.to_the_disks()
         boot.expect(vm.answers(), copied="yes")
@@ -246,6 +251,29 @@ def konsole(folder):
         vm.close()
 
 
+def ventoy(folder):
+    """The ISO is a file in a stick with Ventoy: first its list, then how."""
+    whole(folder, "ventoy", ("ret", "ret"), stick=ventoy_stick())
+
+
+def ventoy_grub2(folder):
+    """Another way it has to open it. Only until the disks."""
+    vm = Live(folder, "ventoy_grub2", "8G", stick=ventoy_stick())
+    try:
+        vm.desktop(("ret", "down", "ret"))
+        vm.log_in()
+        vm.to_the_disks()
+        boot.expect(vm.answers(), cmdline=lambda text: "/vtoy/" in text)
+    finally:
+        vm.close()
+
+
+def ventoy_stick():
+    if not VENTOY.exists():
+        sys.exit(f"there is no {VENTOY}: vm/ventoy.sh makes it")
+    return VENTOY
+
+
 def bridge(path):
     """Connects this terminal to a socket."""
     link = socket.socket(socket.AF_UNIX)
@@ -259,7 +287,7 @@ def bridge(path):
             link.sendall(data) if source == 0 else os.write(1, data)
 
 
-CASES = {f.__name__: f for f in (install, small, konsole, published)}
+CASES = {f.__name__: f for f in (install, small, konsole, ventoy, ventoy_grub2, published)}
 
 if __name__ == "__main__":
     print = functools.partial(print, flush=True)

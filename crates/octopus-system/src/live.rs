@@ -212,9 +212,11 @@ mod tests {
     const WRITTEN: &str = r#""uuid":"2026-11-23-00-22-34-00","label":"COS_202611","children":[
         {"name":"sda1","path":"/dev/sda1","type":"part","rm":true,"tran":null,"uuid":"2026-11-23-00-22-34-00","label":"COS_202611"},
         {"name":"sda2","path":"/dev/sda2","type":"part","rm":true,"tran":null,"uuid":"74A8-EAF9","label":"ARCHISO_EFI"}]"#;
+    // As Ventoy 1.1.19 leaves it, in its normal mode and in the one of GRUB2.
     const VENTOY: &str = r#""uuid":null,"label":null,"children":[
         {"name":"sda1","path":"/dev/sda1","type":"part","rm":true,"tran":null,"uuid":"4E21-0000","label":"Ventoy","children":[
-          {"name":"ventoy","path":"/dev/mapper/ventoy","type":"dm","rm":false,"tran":null,"uuid":"2026-11-23-00-22-34-00","label":"COS_202611"}]},
+          {"name":"ventoy","path":"/dev/mapper/ventoy","type":"dm","rm":false,"tran":null,"uuid":"2026-11-23-00-22-34-00","label":"COS_202611"},
+          {"name":"VentoyPart","path":"/dev/mapper/VentoyPart","type":"dm","rm":false,"tran":null,"uuid":"4E21-0000","label":"Ventoy"}]},
         {"name":"sda2","path":"/dev/sda2","type":"part","rm":true,"tran":null,"uuid":"223C-F3F8","label":"VTOYEFI"}]"#;
     const VENTOY_ALONE: &str = r#""uuid":null,"label":null,"children":[
         {"name":"sda1","path":"/dev/sda1","type":"part","rm":true,"tran":null,"uuid":"4E21-0000","label":"Ventoy"},
