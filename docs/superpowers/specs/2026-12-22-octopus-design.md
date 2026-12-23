@@ -101,7 +101,7 @@ Teclas: flechas o `hjkl` para moverse, `Enter` para elegir, `Tab` para cambiar d
  n nueva  e editar  d borrar  t tabla nueva  u deshacer  r rehacer  → seguir
 ```
 
-Arriba de la tabla va una barra proporcional con el disco. La lista de discos muestra modelo, tipo, tamaño y número de serie. El USB desde el que se arrancó no aparece: se busca el disco físico que está detrás, porque Ventoy presenta la ISO como otro dispositivo. Los demás discos extraíbles se muestran con un aviso.
+Arriba de la tabla va una barra proporcional con el disco. La lista de discos muestra modelo, tipo, tamaño y número de serie. El USB desde el que se arrancó no aparece: se busca el disco físico que está detrás, porque Ventoy presenta la ISO como otro dispositivo. Si la ISO se copió a la memoria y ya lo soltó, se lo reconoce por la línea de arranque; si no se puede saber cuál es, se avisa. Los demás discos extraíbles se muestran con un aviso.
 
 ### Lo que se puede hacer
 
@@ -229,7 +229,7 @@ El resumen lista cada disco por modelo y número de serie, y cada partición con
 |---|---|---|
 | 1. Particiones | `sfdisk`, un disco por vez. Las particiones que se conservan mantienen número, inicio, tamaño e identificador | Se detiene. Muestra qué disco se llegó a modificar y ofrece restaurar su tabla. Reintentar, solo después de restaurarla |
 | 2. Formato y montaje | `mkfs`, subvolúmenes y montaje en `/mnt` | Reintentar |
-| 3. Sistema base | `pacstrap` con los repositorios de Arch y de CachyOS. Antes escribe el teclado y el idioma de la consola | Reintentar; no baja de nuevo lo que ya tiene. Al terminar bien, borra lo bajado |
+| 3. Sistema base | `pacstrap` con los repositorios de Arch y de CachyOS. Antes escribe el teclado y el idioma de la consola | Si fue una descarga, reintenta solo hasta dos veces. Después, reintentar; no baja de nuevo lo que ya tiene. Al terminar bien, borra lo bajado |
 | 4. Configuración | `fstab` por UUID, idioma, teclado, hora, nombre del equipo, servicios | Reintentar |
 | 5. Usuario | Cuenta, grupos, contraseña, carpeta personal. En una carpeta existente, `useradd -M` y copia solo de lo que falta | Reintentar |
 | 6. Arranque | Limine en su propia partición, un menú fijo con los dos kernels (`root=UUID=…` y, con BTRFS, `rootflags=subvol=/@`) y entrada en la placa. Si detecta Windows, lo suma al menú | Reintentar |
@@ -300,6 +300,8 @@ Revisado el 22/12/2026: la ISO de escritorio incluye `arch-install-scripts`, `sm
 4. Lo abre con `sudo` y la entrada conectada a `/dev/tty`. Sin eso el teclado no funcionaría, porque con `curl | bash` la entrada estándar es el propio guion.
 5. Al salir muestra el comando para volver a entrar sin bajar todo de nuevo.
 
+**Hasta la etapa 5, en una PC real abre siempre en modo prueba**: muestra los discos y comprueba todo, pero no instala. Lo mismo en una máquina virtual sin discos VirtIO.
+
 El programa es un solo ejecutable, sin dependencias (`x86_64-unknown-linux-musl`). Lo compila GitHub Actions al marcar una versión, y solo si pasan todas las pruebas. Guion, programa, componentes y sumas salen de la misma versión. `OCTOPUS_VERSION` permite pedir una anterior.
 
 **El repositorio tiene que ser público**: `curl` no puede leer uno privado sin una clave. No contiene contraseñas, números de serie ni datos personales. La suma detecta descargas dañadas, pero no protege si alguien entra a la cuenta de GitHub; para eso, verificación en dos pasos en la cuenta.
@@ -345,14 +347,15 @@ Cada etapa tiene su propio plan.
 | CachyOS cambia nombres de paquetes | Se resuelven todos antes de tocar los discos; las listas están en archivos, no en el código |
 | La placa pierde la entrada de arranque de Windows | Se crea una entrada nueva sin borrar las otras y se comprueba al final |
 | El HDD está fallando | Se lee su estado SMART y se avisa en la pantalla de discos |
-| Cambia la ISO oficial y falta una herramienta | `install.sh` las comprueba todas antes de abrir y dice cuál falta |
+| Cambia la ISO oficial y falta una herramienta | El programa las comprueba todas antes de leer los discos y dice cuál falta |
+| Un servidor recién actualizado no tiene un paquete | La descarga se reintenta sola hasta dos veces |
 | GitHub no responde | No se tocó ningún disco: se intenta más tarde |
 
 ## 12. Queda por verificar
 
 - Etapa 1: que `sfdisk` conserve los identificadores al agregar particiones.
 - Etapa 2: que Limine arranque Windows desde su menú. Funciona con un programa sustituto en una máquina virtual; falta con Windows.
-- Etapa 3: que el comando funcione tal cual en la ISO oficial, arrancada desde Ventoy.
+- Etapa 3: el comando funciona en la ISO oficial, también desde Ventoy, en una máquina virtual. Falta en la PC real.
 - Etapa 4: que `mango-session.target` arranque los servicios de Smooty.
 
 ## 13. Queda a criterio de quien construye
